@@ -1,0 +1,143 @@
+diff --git a/src/com/android/managedprovisioning/common/Globals.java b/src/com/android/managedprovisioning/common/Globals.java
+index 9b61dcf8ea557c55d9d2d388a8e63cb2ee35e076..a6947da8e1d550cc1e54297963edcebdd67c2b54 100644
+--- a/src/com/android/managedprovisioning/common/Globals.java
++++ b/src/com/android/managedprovisioning/common/Globals.java
+@@ -26,6 +26,9 @@ public final class Globals {
+     public static final String ACTION_RESUME_PROVISIONING =
+             "com.android.managedprovisioning.action.RESUME_PROVISIONING";
+ 
++    public static final String SETUP_WIZARD_PACKAGE_NAME = "com.google.android.setupwizard";
++
++
+     /**
+      * Start a provisioning flow that sets a Device Owner without user interaction. Per the Android
+      * Compatibility Definition document, this is not compatible with declaring the feature
+diff --git a/src/com/android/managedprovisioning/preprovisioning/PreProvisioningActivityController.java b/src/com/android/managedprovisioning/preprovisioning/PreProvisioningActivityController.java
+index 6a16880a82a3b56528f9b0859600b2288882a386..128f739eea5b2d3fb33945cb84311b1537df020b 100644
+--- a/src/com/android/managedprovisioning/preprovisioning/PreProvisioningActivityController.java
++++ b/src/com/android/managedprovisioning/preprovisioning/PreProvisioningActivityController.java
+@@ -51,6 +51,7 @@ import static android.app.admin.DevicePolicyManager.STATUS_USER_SETUP_COMPLETED;
+ 
+ import static com.android.managedprovisioning.analytics.ProvisioningAnalyticsTracker.CANCELLED_BEFORE_PROVISIONING;
+ import static com.android.managedprovisioning.common.Globals.ACTION_RESUME_PROVISIONING;
++import static com.android.managedprovisioning.common.Globals.SETUP_WIZARD_PACKAGE_NAME;
+ import static com.android.managedprovisioning.model.ProvisioningParams.DEFAULT_EXTRA_PROVISIONING_KEEP_ACCOUNT_MIGRATED;
+ import static com.android.managedprovisioning.model.ProvisioningParams.DEFAULT_EXTRA_PROVISIONING_PERMISSION_GRANT_OPT_OUT;
+ import static com.android.managedprovisioning.model.ProvisioningParams.DEFAULT_EXTRA_PROVISIONING_SKIP_ENCRYPTION;
+@@ -985,12 +986,25 @@ public class PreProvisioningActivityController {
+             return verifyActivityAlias(intent, "PreProvisioningActivityAfterEncryption");
+         } else if (ACTION_PROVISION_MANAGED_DEVICE_FROM_TRUSTED_SOURCE.equals(intent.getAction())
+                 || ACTION_PROVISION_FINANCED_DEVICE.equals(intent.getAction())) {
+-            return verifyActivityAlias(intent, "PreProvisioningActivityViaTrustedApp");
++            return verifyTrustedSource(callingPackage)
++                && verifyActivityAlias(intent, "PreProvisioningActivityViaTrustedApp");
+         } else {
+             return verifyCaller(callingPackage);
+         }
+     }
+ 
++    private boolean verifyTrustedSource(String callingPackage) {
++        if (!mSettingsFacade.isDeviceProvisioned(mContext)) {
++            // All trusted sources are allowed if the device is not provisioned.
++            return true;
++        }
++        ProvisionLogger.logd("Checking if " + callingPackage
++                + " is allowed to start provisioning after SUW flow.");
++        // If the device is already provisioned, then we should not allow setup wizard to
++        // start the provisioning flow as a trusted source.
++        return !SETUP_WIZARD_PACKAGE_NAME.equals(callingPackage);
++    }
++
+     private boolean verifyActivityAlias(Intent intent, String activityAlias) {
+         ComponentName componentName = intent.getComponent();
+         if (componentName == null || componentName.getClassName() == null) {
+diff --git a/tests/instrumentation/src/com/android/managedprovisioning/preprovisioning/PreProvisioningActivityControllerTest.java b/tests/instrumentation/src/com/android/managedprovisioning/preprovisioning/PreProvisioningActivityControllerTest.java
+index a926a2c8bf55c142627277f8c85bbceaff14ad29..3493f2c6329d818904973bfc5e531943fde6b804 100644
+--- a/tests/instrumentation/src/com/android/managedprovisioning/preprovisioning/PreProvisioningActivityControllerTest.java
++++ b/tests/instrumentation/src/com/android/managedprovisioning/preprovisioning/PreProvisioningActivityControllerTest.java
+@@ -49,6 +49,7 @@ import static android.app.admin.DevicePolicyManager.STATUS_OK;
+ 
+ import static com.android.managedprovisioning.TestUtils.assertBundlesEqual;
+ import static com.android.managedprovisioning.common.Globals.ACTION_RESUME_PROVISIONING;
++import static com.android.managedprovisioning.common.Globals.SETUP_WIZARD_PACKAGE_NAME;
+ import static com.android.managedprovisioning.model.ProvisioningParams.DEFAULT_LOCAL_TIME;
+ 
+ import static com.google.common.truth.Truth.assertThat;
+@@ -864,6 +865,77 @@ public class PreProvisioningActivityControllerTest {
+         verifyNoMoreInteractions(mUi);
+     }
+ 
++    @Test
++    public void testTrustedSource_setupWizardCallsWhenDeviceProvisioned_fails() throws Exception {
++        // GIVEN a trusted source intent and the device is provisioned
++        mParams = createParams(
++                /* startedByTrustedSource= */ true,
++                /* skipEncryption= */ false,
++                /* wifiSsid= */ null,
++                ACTION_PROVISION_MANAGED_DEVICE_FROM_TRUSTED_SOURCE,
++                TEST_MDM_PACKAGE
++            );
++        prepareMocksForTrustedSourceIntent(mParams);
++        when(mSettingsFacade.isDeviceProvisioned(mContext)).thenReturn(true);
++
++        // WHEN initiating provisioning called by setup wizard
++        InstrumentationRegistry.getInstrumentation().runOnMainSync(() -> {
++            mController.initiateProvisioning(mIntent, SETUP_WIZARD_PACKAGE_NAME);
++        });
++
++        // THEN validation fails and error is shown
++        verify(mUi).showErrorAndClose(eq(R.string.cant_set_up_device),
++                eq(R.string.contact_your_admin_for_help), any(String.class));
++    }
++
++    @Test
++    public void testTrustedSource_setupWizardCallsWhenDeviceNotProvisioned_succeeds()
++            throws Exception {
++        // GIVEN a trusted source intent and the device is not provisioned
++        mParams = createParams(
++                /* startedByTrustedSource= */ true,
++                /* skipEncryption= */ false,
++                /* wifiSsid= */ null,
++                ACTION_PROVISION_MANAGED_DEVICE_FROM_TRUSTED_SOURCE,
++                TEST_MDM_PACKAGE
++            );
++        prepareMocksForTrustedSourceIntent(mParams);
++        when(mSettingsFacade.isDeviceProvisioned(mContext)).thenReturn(false);
++
++        // WHEN initiating provisioning called by setup wizard
++        InstrumentationRegistry.getInstrumentation().runOnMainSync(() -> {
++            mController.initiateProvisioning(mIntent, SETUP_WIZARD_PACKAGE_NAME);
++        });
++
++        // THEN validation succeeds
++        verify(mUi).onParamsValidated(mParams);
++        verify(mUi, never()).showErrorAndClose(anyInt(), anyInt(), anyString());
++    }
++
++      @Test
++    public void testTrustedSource_nonSetupWizardCallsWhenDeviceProvisioned_succeeds()
++            throws Exception {
++        // GIVEN a trusted source intent and the device is not provisioned
++        mParams = createParams(
++                /* startedByTrustedSource= */ true,
++                /* skipEncryption= */ false,
++                /* wifiSsid= */ null,
++                ACTION_PROVISION_MANAGED_DEVICE_FROM_TRUSTED_SOURCE,
++                TEST_MDM_PACKAGE
++            );
++        prepareMocksForTrustedSourceIntent(mParams);
++        when(mSettingsFacade.isDeviceProvisioned(mContext)).thenReturn(true);
++
++        // WHEN initiating provisioning called by trusted source other than Setup Wizard
++        InstrumentationRegistry.getInstrumentation().runOnMainSync(() -> {
++            mController.initiateProvisioning(mIntent, "trusted.source.package.name");
++        });
++
++        // THEN validation succeeds
++        verify(mUi).onParamsValidated(mParams);
++        verify(mUi, never()).showErrorAndClose(anyInt(), anyInt(), anyString());
++    }
++
+     @Test
+     public void testManagedProfile_withEncryption() throws Exception {
+         // GIVEN a device that is not currently encrypted

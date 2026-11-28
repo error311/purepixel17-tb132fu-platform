@@ -1,3 +1,28 @@
+diff --git a/core/Makefile b/core/Makefile
+index 39cad66a4443bfe6cf8d06e53e82e53bb0e30ae5..61700a08777b32ab35f5b2221639f3aceee3f1af 100644
+--- a/core/Makefile
++++ b/core/Makefile
+@@ -6410,7 +6410,7 @@ endif
+ # $1: root directory
+ # $2: add prefix
+ define fs_config
+-(cd $(1); find . -type d | sed 's,$$,/,'; find . \! -type d) | cut -c 3- | sort | sed 's,^,$(2),' | $(HOST_OUT_EXECUTABLES)/fs_config -C -D $(TARGET_OUT) -R "$(2)"
++(set -o pipefail; (cd $(1) && { find . -type d | sed 's,$$,/,' && find . \! -type d; }) | cut -c 3- | sort | sed 's,^,$(2),' | $(HOST_OUT_EXECUTABLES)/fs_config -C -D $(TARGET_OUT) -R "$(2)")
+ endef
+ 
+ define filter-out-missing-vendor
+@@ -6769,6 +6769,11 @@ endif # not (BUILDING_VENDOR_BOOT_IMAGE and BOARD_USES_RECOVERY_AS_BOOT)
+ endif # INSTALLED_RECOVERYIMAGE_TARGET defined or BOARD_USES_RECOVERY_AS_BOOT is true
+ 	@# Components of the boot image
+ 	$(hide) mkdir -p $(zip_root)/BOOT
++ifdef BOARD_PREBUILT_BOOTIMAGE
++	@# A prebuilt boot has no extracted ramdisk tree. Keep fs_config scoped to
++	@# an empty staging root instead of falling back to the source directory.
++	$(hide) mkdir -p $(zip_root)/BOOT/RAMDISK
++endif
+ 	@# If we are using recovery as boot, this is already done when processing recovery.
+ ifneq ($(BOARD_USES_RECOVERY_AS_BOOT),true)
+ 	$(hide) $(call package_files-copy-root, \
 diff --git a/tools/releasetools/blockimgdiff.py b/tools/releasetools/blockimgdiff.py
 index 8087fcde290d3aa628aa641047a8e2fa131ff384..9c58b0475c64542a83c8403c6b2a60d697c59133 100644
 --- a/tools/releasetools/blockimgdiff.py

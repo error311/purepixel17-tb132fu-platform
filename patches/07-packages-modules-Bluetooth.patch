@@ -1,91 +1,36 @@
-From ed2ff9a93dd827f626db9c012d509f76852f6b7b Mon Sep 17 00:00:00 2001
-From: error311 <error311@gmail.com>
-Date: Mon, 17 Aug 2026 02:05:10 -0400
-Subject: [PATCH 1/6] Bluetooth: tolerate stale HCI command responses
-
-Change-Id: I0ba24b2199c4c29360b4ec548a1e47f9192fd4c6
----
- system/gd/hci/hci_layer.cc          | 11 +++++++++--
- system/gd/hci/hci_layer_unittest.cc | 26 ++++++++++++++++++++++++++
- 2 files changed, 35 insertions(+), 2 deletions(-)
-
-diff --git a/system/gd/hci/hci_layer.cc b/system/gd/hci/hci_layer.cc
-index fd85769..fd1c5ba 100644
---- a/system/gd/hci/hci_layer.cc
-+++ b/system/gd/hci/hci_layer.cc
-@@ -253,8 +253,15 @@ struct HciLayer::impl {
-       common::StopWatch::DumpStopWatchLog();
-       return;
-     }
--    log::assert_that(waiting_command_ == op_code, "Waiting for {}, got {}",
--                     OpCodeText(waiting_command_), OpCodeText(op_code));
-+    if (waiting_command_ != op_code) {
-+      // Some controllers can deliver a stale Command Complete after the next command has
-+      // already been sent. Keep waiting for the outstanding command instead of aborting the
-+      // Bluetooth process. The matching response or the existing HCI timeout will resolve the
-+      // queue without invoking a callback for the stale event.
-+      log::warn("Ignoring unexpected {} response while waiting for {} (got {})", logging_id,
-+                OpCodeText(waiting_command_), OpCodeText(op_code));
-+      return;
-+    }
- 
-     bool is_vendor_specific = (static_cast<int>(op_code) & (0x3f << 10)) == (0x3f << 10);
-     using WaitingFor = CommandQueueEntry::WaitingFor;
-diff --git a/system/gd/hci/hci_layer_unittest.cc b/system/gd/hci/hci_layer_unittest.cc
-index 27effdd..23de9e8 100644
---- a/system/gd/hci/hci_layer_unittest.cc
-+++ b/system/gd/hci/hci_layer_unittest.cc
-@@ -500,5 +500,31 @@ TEST_F(HciLayerTest, command_status_callback_is_invoked_with_failure_status) {
-   sync_handler();
+diff --git a/android/app/jni/com_android_bluetooth_avrcp_controller.cpp b/android/app/jni/com_android_bluetooth_avrcp_controller.cpp
+index a19f5c3125b749f708909ac2994aa16c89c844ce..22a236d44dfff82164dc00d6f0991cf4bde0a947 100644
+--- a/android/app/jni/com_android_bluetooth_avrcp_controller.cpp
++++ b/android/app/jni/com_android_bluetooth_avrcp_controller.cpp
+@@ -115,9 +115,7 @@ static void btavrcp_setplayerapplicationsetting_rsp_callback(const RawAddress& /
  }
  
-+TEST_F(HciLayerTest, stale_command_response_is_ignored_while_waiting_for_current_command) {
-+  std::promise<OpCode> callback_promise;
-+  auto callback_future = callback_promise.get_future();
-+
-+  FailIfResetNotSent();
-+  hal_->InjectEvent(ResetCompleteBuilder::Create(1, ErrorCode::SUCCESS));
-+  hci_->EnqueueCommand(
-+          ReadClockOffsetBuilder::Create(0x001),
-+          client_handler_->BindOnce(
-+                  [](std::promise<OpCode> promise, CommandStatusView view) {
-+                    ASSERT_TRUE(view.IsValid());
-+                    promise.set_value(view.GetCommandOpCode());
-+                  },
-+                  std::move(callback_promise)));
-+
-+  hal_->InjectEvent(CommandStatusBuilder::Create(ErrorCode::SUCCESS, 1,
-+                                                 OpCode::LE_SET_EXTENDED_SCAN_ENABLE,
-+                                                 std::make_unique<RawBuilder>()));
-+  sync_handler();
-+  ASSERT_EQ(std::future_status::timeout, callback_future.wait_for(10ms));
-+
-+  hal_->InjectEvent(ReadClockOffsetStatusBuilder::Create(ErrorCode::SUCCESS, 1));
-+  ASSERT_EQ(std::future_status::ready, callback_future.wait_for(1s));
-+  ASSERT_EQ(OpCode::READ_CLOCK_OFFSET, callback_future.get());
-+}
-+
- }  // namespace hci
- }  // namespace bluetooth
--- 
-2.55.0
-
-
-From b2740117a82ba51acf9dac6e4ee82150a40ea43f Mon Sep 17 00:00:00 2001
-From: error311 <error311@gmail.com>
-Date: Tue, 25 Aug 2026 20:20:17 -0400
-Subject: [PATCH 2/6] Bluetooth: add a system-owned standard audio bridge
-
-Change-Id: I5a6f885c6bf5e648c47f2b79321f8a6a13989622
----
- system/audio_bluetooth_hw/Android.bp | 38 ++++++++++++++++++++++++++++
- 1 file changed, 38 insertions(+)
-
+ static void btavrcp_playerapplicationsetting_callback(const RawAddress& bd_addr, uint8_t num_attr,
+-                                                      btrc_player_app_attr_t* app_attrs,
+-                                                      uint8_t /* num_ext_attr */,
+-                                                      btrc_player_app_ext_attr_t* /* ext_attrs */) {
++                                                      btrc_player_app_attr_t* app_attrs) {
+   log::info("");
+   std::shared_lock<std::shared_timed_mutex> lock(sCallbacks_mutex);
+   CallbackEnv sCallbackEnv(__func__);
+diff --git a/android/app/src/com/android/bluetooth/btservice/AdapterService.java b/android/app/src/com/android/bluetooth/btservice/AdapterService.java
+index 3e51fd4facda5e9bf69591cd8ba219f311223796..242cd8f1b27b5ebb40ef8899bf22f4b27fad2f01 100644
+--- a/android/app/src/com/android/bluetooth/btservice/AdapterService.java
++++ b/android/app/src/com/android/bluetooth/btservice/AdapterService.java
+@@ -4515,7 +4515,7 @@ public class AdapterService extends Service {
+         mStorage.onBondStateChanged(device, fromState, toState);
+ 
+         // Remove the bond caller info when bonding is concluded
+-        if (Flags.removeBondCallerInfo() && toState != BOND_BONDING) {
++        if (toState != BOND_BONDING) {
+             CallerInfo callerInfo = mBondAttemptCallerInfo.remove(device.getAddress());
+             if (callerInfo != null) {
+                 Log.d(TAG, "Removed bond caller info for device: " + device);
 diff --git a/system/audio_bluetooth_hw/Android.bp b/system/audio_bluetooth_hw/Android.bp
-index 1b8e850..10c2bc6 100644
+index 1b8e850160f5cf20d45d9ab56b4b1410ce1d9a44..f6166b24cf6c77ff5a3e461ac743fe065d5b38f8 100644
 --- a/system/audio_bluetooth_hw/Android.bp
 +++ b/system/audio_bluetooth_hw/Android.bp
-@@ -55,6 +55,44 @@ cc_library_shared {
+@@ -55,6 +55,45 @@ cc_library_shared {
      ],
  }
  
@@ -95,26 +40,27 @@ index 1b8e850..10c2bc6 100644
 +// native product can select it without modifying the retained vendor image.
 +cc_library_shared {
 +    name: "audio.bluetooth.purepixel",
-+    defaults: [
-+        "audio_bluetooth_hw_defaults",
-+        "latest_android_hardware_audio_common_ndk_shared",
-+        "latest_android_hardware_bluetooth_audio_ndk_shared",
-+    ],
++    defaults: ["audio_bluetooth_hw_defaults"],
++    cflags: ["-DTB132FU_BLUETOOTH_HIDL_ONLY"],
 +    compile_multilib: "both",
 +    relative_install_path: "hw",
++    // audioserver loads this module through Lenovo's Android 11 vendor
++    // namespace. Keep that namespace's single libc++ runtime and supply only
++    // the one newer diagnostic symbol referenced by Android 17 code. Linking
++    // the complete static runtime here creates duplicate iostream state in the
++    // MediaTek audio HAL and crashes its first Bluetooth output stream.
++    stl: "libc++",
 +    srcs: [
 +        "audio_bluetooth_hw.cc",
-+        "device_port_proxy.cc",
 +        "device_port_proxy_hidl.cc",
 +        "stream_apis.cc",
++        "tb132fu_libcpp_compat.cc",
 +        "utils.cc",
 +    ],
 +    header_libs: ["libhardware_headers"],
 +    shared_libs: [
 +        "libaudioutils",
 +        "libbase",
-+        "libbinder_ndk",
-+        "libbluetooth_audio_session_aidl",
 +        "libcutils",
 +        "libfmq",
 +        "liblog",
@@ -130,56 +76,8 @@ index 1b8e850..10c2bc6 100644
  cc_test {
      name: "audio_bluetooth_hw_test",
      test_suites: ["general-tests"],
--- 
-2.55.0
-
-
-From 2b7dbb69e650fb999da532d14e5d2b7f6048e377 Mon Sep 17 00:00:00 2001
-From: error311 <error311@gmail.com>
-Date: Tue, 25 Aug 2026 23:44:14 -0400
-Subject: [PATCH 3/6] Bluetooth: build TB132FU bridge for HIDL only
-
-Change-Id: Ie4d3bda5cd5d095b11e72a564249eeb6bf7f5123
----
- system/audio_bluetooth_hw/Android.bp          | 10 ++-------
- system/audio_bluetooth_hw/device_port_proxy.h |  4 ++++
- system/audio_bluetooth_hw/stream_apis.cc      | 21 ++++++++++++++++++-
- 3 files changed, 26 insertions(+), 9 deletions(-)
-
-diff --git a/system/audio_bluetooth_hw/Android.bp b/system/audio_bluetooth_hw/Android.bp
-index 10c2bc6..aeb7883 100644
---- a/system/audio_bluetooth_hw/Android.bp
-+++ b/system/audio_bluetooth_hw/Android.bp
-@@ -61,16 +61,12 @@ cc_library_shared {
- // native product can select it without modifying the retained vendor image.
- cc_library_shared {
-     name: "audio.bluetooth.purepixel",
--    defaults: [
--        "audio_bluetooth_hw_defaults",
--        "latest_android_hardware_audio_common_ndk_shared",
--        "latest_android_hardware_bluetooth_audio_ndk_shared",
--    ],
-+    defaults: ["audio_bluetooth_hw_defaults"],
-+    cflags: ["-DTB132FU_BLUETOOTH_HIDL_ONLY"],
-     compile_multilib: "both",
-     relative_install_path: "hw",
-     srcs: [
-         "audio_bluetooth_hw.cc",
--        "device_port_proxy.cc",
-         "device_port_proxy_hidl.cc",
-         "stream_apis.cc",
-         "utils.cc",
-@@ -79,8 +75,6 @@ cc_library_shared {
-     shared_libs: [
-         "libaudioutils",
-         "libbase",
--        "libbinder_ndk",
--        "libbluetooth_audio_session_aidl",
-         "libcutils",
-         "libfmq",
-         "liblog",
 diff --git a/system/audio_bluetooth_hw/device_port_proxy.h b/system/audio_bluetooth_hw/device_port_proxy.h
-index 5fc7b6f..b5af092 100644
+index 5fc7b6fadad26061e43433636cbf1fcf714c791c..b5af09289d5872ae4ff5fc2536847d13f9ba9ff4 100644
 --- a/system/audio_bluetooth_hw/device_port_proxy.h
 +++ b/system/audio_bluetooth_hw/device_port_proxy.h
 @@ -16,10 +16,12 @@
@@ -212,7 +110,7 @@ index 5fc7b6f..b5af092 100644
  }  // namespace bluetooth
  }  // namespace android
 diff --git a/system/audio_bluetooth_hw/stream_apis.cc b/system/audio_bluetooth_hw/stream_apis.cc
-index 3f9d13f..d225b10 100644
+index 3f9d13f46c2afda717cbf55e663056029e607494..d225b10f3246b724bbac9b5e357f51df28730742 100644
 --- a/system/audio_bluetooth_hw/stream_apis.cc
 +++ b/system/audio_bluetooth_hw/stream_apis.cc
 @@ -27,7 +27,9 @@
@@ -293,93 +191,26 @@ index 3f9d13f..d225b10 100644
    if (!in->bluetooth_input_->SetUp(devices)) {
      in->bluetooth_input_ = nullptr;
      LOG(ERROR) << __func__ << ": cannot init HAL";
--- 
-2.55.0
-
-
-From aeae90823767c30d992397479680e8ddb00f7dbe Mon Sep 17 00:00:00 2001
-From: error311 <error311@gmail.com>
-Date: Wed, 26 Aug 2026 00:23:24 -0400
-Subject: [PATCH 4/6] Bluetooth: isolate bridge from vendor libc++
-
-Change-Id: I956991fe87304eec1adaed5230dbbcaff11e7631
----
- system/audio_bluetooth_hw/Android.bp | 4 ++++
- 1 file changed, 4 insertions(+)
-
-diff --git a/system/audio_bluetooth_hw/Android.bp b/system/audio_bluetooth_hw/Android.bp
-index aeb7883..4948695 100644
---- a/system/audio_bluetooth_hw/Android.bp
-+++ b/system/audio_bluetooth_hw/Android.bp
-@@ -65,6 +65,10 @@ cc_library_shared {
-     cflags: ["-DTB132FU_BLUETOOTH_HIDL_ONLY"],
-     compile_multilib: "both",
-     relative_install_path: "hw",
-+    // audioserver loads this module through Lenovo's Android 11 vendor
-+    // namespace, whose libc++.so predates symbols used by Android 17 code.
-+    // Keep the C++ runtime self-contained while retaining the vendor HIDL ABI.
-+    stl: "libc++_static",
-     srcs: [
-         "audio_bluetooth_hw.cc",
-         "device_port_proxy_hidl.cc",
--- 
-2.55.0
-
-
-From c337c1af5d9c328e1aa5ce9c6603b92e072fffda Mon Sep 17 00:00:00 2001
-From: error311 <error311@gmail.com>
-Date: Wed, 26 Aug 2026 01:50:34 -0400
-Subject: [PATCH 5/6] Bluetooth: bridge Android 17 libc++ abort ABI
-
-Change-Id: I9b691c575afff143653c51f85d3f22ee3bd21c53
----
- system/audio_bluetooth_hw/Android.bp          |  9 +++++---
- .../tb132fu_libcpp_compat.cc                  | 23 +++++++++++++++++++
- 2 files changed, 29 insertions(+), 3 deletions(-)
- create mode 100644 system/audio_bluetooth_hw/tb132fu_libcpp_compat.cc
-
-diff --git a/system/audio_bluetooth_hw/Android.bp b/system/audio_bluetooth_hw/Android.bp
-index 4948695..f6166b2 100644
---- a/system/audio_bluetooth_hw/Android.bp
-+++ b/system/audio_bluetooth_hw/Android.bp
-@@ -66,13 +66,16 @@ cc_library_shared {
-     compile_multilib: "both",
-     relative_install_path: "hw",
-     // audioserver loads this module through Lenovo's Android 11 vendor
--    // namespace, whose libc++.so predates symbols used by Android 17 code.
--    // Keep the C++ runtime self-contained while retaining the vendor HIDL ABI.
--    stl: "libc++_static",
-+    // namespace. Keep that namespace's single libc++ runtime and supply only
-+    // the one newer diagnostic symbol referenced by Android 17 code. Linking
-+    // the complete static runtime here creates duplicate iostream state in the
-+    // MediaTek audio HAL and crashes its first Bluetooth output stream.
-+    stl: "libc++",
-     srcs: [
-         "audio_bluetooth_hw.cc",
-         "device_port_proxy_hidl.cc",
-         "stream_apis.cc",
-+        "tb132fu_libcpp_compat.cc",
-         "utils.cc",
-     ],
-     header_libs: ["libhardware_headers"],
 diff --git a/system/audio_bluetooth_hw/tb132fu_libcpp_compat.cc b/system/audio_bluetooth_hw/tb132fu_libcpp_compat.cc
 new file mode 100644
-index 0000000..9656083
+index 0000000000000000000000000000000000000000..e6f461bcca23a8ac49b29907f0a4429ced42524a
 --- /dev/null
 +++ b/system/audio_bluetooth_hw/tb132fu_libcpp_compat.cc
-@@ -0,0 +1,23 @@
+@@ -0,0 +1,41 @@
 +/*
 + * Copyright (C) 2026 The Android Open Source Project
 + * SPDX-License-Identifier: Apache-2.0
 + */
 +
 +#include <android/log.h>
++#include <__functional/hash.h>
++#include <stddef.h>
 +#include <stdarg.h>
 +#include <stdlib.h>
 +
-+// Android 17's libc++ headers can emit this diagnostic call, but the retained
-+// TB132FU VNDK31 libc++.so does not export it. Define only that ABI symbol in
-+// the bridge instead of embedding a second C++ runtime in MediaTek audioserver.
++// Android 17's libc++ headers can emit these calls, but the retained TB132FU
++// VNDK31 libc++.so predates them. Define only the missing ABI symbols in the
++// bridge instead of embedding a second C++ runtime in MediaTek audioserver.
 +extern "C" void tb132fu_libcpp_verbose_abort(const char* format, ...)
 +        __asm__("_ZNSt3__122__libcpp_verbose_abortEPKcz");
 +
@@ -391,46 +222,6 @@ index 0000000..9656083
 +    va_end(arguments);
 +    abort();
 +}
--- 
-2.55.0
-
-
-From 672430ae3485dccff218f9eccf7b986ac6424912 Mon Sep 17 00:00:00 2001
-From: error311 <error311@gmail.com>
-Date: Wed, 26 Aug 2026 02:37:31 -0400
-Subject: [PATCH 6/6] Bluetooth: bridge VNDK31 libc++ hash ABI
-
-Change-Id: I9c5076a3a37b8c8f18fbe824c633cb149a577b9e
----
- .../tb132fu_libcpp_compat.cc                  | 24 ++++++++++++++++---
- 1 file changed, 21 insertions(+), 3 deletions(-)
-
-diff --git a/system/audio_bluetooth_hw/tb132fu_libcpp_compat.cc b/system/audio_bluetooth_hw/tb132fu_libcpp_compat.cc
-index 9656083..e6f461b 100644
---- a/system/audio_bluetooth_hw/tb132fu_libcpp_compat.cc
-+++ b/system/audio_bluetooth_hw/tb132fu_libcpp_compat.cc
-@@ -4,12 +4,14 @@
-  */
- 
- #include <android/log.h>
-+#include <__functional/hash.h>
-+#include <stddef.h>
- #include <stdarg.h>
- #include <stdlib.h>
- 
--// Android 17's libc++ headers can emit this diagnostic call, but the retained
--// TB132FU VNDK31 libc++.so does not export it. Define only that ABI symbol in
--// the bridge instead of embedding a second C++ runtime in MediaTek audioserver.
-+// Android 17's libc++ headers can emit these calls, but the retained TB132FU
-+// VNDK31 libc++.so predates them. Define only the missing ABI symbols in the
-+// bridge instead of embedding a second C++ runtime in MediaTek audioserver.
- extern "C" void tb132fu_libcpp_verbose_abort(const char* format, ...)
-         __asm__("_ZNSt3__122__libcpp_verbose_abortEPKcz");
- 
-@@ -21,3 +23,19 @@ extern "C" __attribute__((noreturn)) void tb132fu_libcpp_verbose_abort(
-     va_end(arguments);
-     abort();
- }
 +
 +// Keep the hash result byte-for-byte compatible with the current libc++
 +// implementation. This matters because the Bluetooth bridge's unordered
@@ -447,6 +238,3485 @@ index 9656083..e6f461b 100644
 +extern "C" size_t tb132fu_libcpp_hash_memory(const void* data, size_t size) noexcept {
 +    return std::__murmur2_or_cityhash<size_t>()(data, size);
 +}
--- 
-2.55.0
-
+diff --git a/system/btif/src/btif_gatt_server.cc b/system/btif/src/btif_gatt_server.cc
+index f388c0c0ecf0b0844a3ade09785cf0c0941f0e53..4c4a8401e047f3eccccd9d4c5c968aac04d7b881 100644
+--- a/system/btif/src/btif_gatt_server.cc
++++ b/system/btif/src/btif_gatt_server.cc
+@@ -300,6 +300,7 @@ static const stack::tGATT_CBACK btapp_gatts_callbacks = {
+         .p_conn_update_cb = btapp_gatts_conn_update_cback,
+         .p_subrate_chg_cb = btapp_gatts_subrate_chg_cback,
+         .p_characteristics_unoffloaded_cb = btapp_gatts_characteristics_unoffloaded_cback,
++        .p_server_send_cb = btapp_gatts_conf_send_fail_cback,
+ };
+ 
+ /*******************************************************************************
+@@ -450,6 +451,12 @@ static BtStatus btif_gatts_send_indication(int /* server_if */, int attribute_ha
+             tGATT_STATUS status = BTA_GATTS_HandleValueIndication(conn_id, attribute_handle,
+                                                                   std::move(value), need_confirm);
+ 
++            if (status == GATT_PENDING) {
++              return;
++            }
++            if (need_confirm && status == GATT_CONGESTED) {
++              return;
++            }
+             if (status != GATT_SUCCESS || !need_confirm) {
+               btapp_gatts_conf_send_fail_cback(conn_id, status);
+               return;
+diff --git a/system/btif/src/btif_rc.cc b/system/btif/src/btif_rc.cc
+index ac6deea78bbe4e0255b15c8821da045f64062009..c9ef573c6d05a5e7f02c64997ecd5e1a67f14c15 100644
+--- a/system/btif/src/btif_rc.cc
++++ b/system/btif/src/btif_rc.cc
+@@ -1432,7 +1432,7 @@ static void handle_app_val_response(tBTA_AV_META_MSG* pmeta_msg, tAVRC_LIST_APP_
+       }
+       get_player_app_setting_cmd(p_app_settings->num_attrs, attrs, p_dev);
+       CTRL_HAL_CBACK(bt_rc_ctrl_callbacks->playerapplicationsetting_cb, p_dev->rc_addr,
+-                     p_app_settings->num_attrs, p_app_settings->attrs, 0, nullptr);
++                     p_app_settings->num_attrs, p_app_settings->attrs);
+     }
+   } else if (p_app_settings->ext_attr_index < p_app_settings->num_ext_attrs) {
+     attr_index = p_app_settings->ext_attr_index;
+@@ -1549,7 +1549,7 @@ static void handle_app_attr_txt_response(tBTA_AV_META_MSG* pmeta_msg,
+     }
+ 
+     CTRL_HAL_CBACK(bt_rc_ctrl_callbacks->playerapplicationsetting_cb, p_dev->rc_addr,
+-                   p_app_settings->num_attrs, p_app_settings->attrs, 0, nullptr);
++                   p_app_settings->num_attrs, p_app_settings->attrs);
+     get_player_app_setting_cmd(xx, attrs, p_dev);
+ 
+     return;
+@@ -1625,7 +1625,7 @@ static void handle_app_attr_val_txt_response(tBTA_AV_META_MSG* pmeta_msg,
+       attrs[xx] = p_app_settings->attrs[xx].attr_id;
+     }
+     CTRL_HAL_CBACK(bt_rc_ctrl_callbacks->playerapplicationsetting_cb, p_dev->rc_addr,
+-                   p_app_settings->num_attrs, p_app_settings->attrs, 0, nullptr);
++                   p_app_settings->num_attrs, p_app_settings->attrs);
+ 
+     get_player_app_setting_cmd(xx, attrs, p_dev);
+     return;
+@@ -1667,14 +1667,13 @@ static void handle_app_attr_val_txt_response(tBTA_AV_META_MSG* pmeta_msg,
+       attrs[xx + x] = p_app_settings->ext_attrs[x].attr_id;
+     }
+     CTRL_HAL_CBACK(bt_rc_ctrl_callbacks->playerapplicationsetting_cb, p_dev->rc_addr,
+-                   p_app_settings->num_attrs, p_app_settings->attrs, p_app_settings->num_ext_attrs,
+-                   p_app_settings->ext_attrs);
++                   p_app_settings->num_attrs, p_app_settings->attrs);
+     get_player_app_setting_cmd(xx + x, attrs, p_dev);
+ 
+     /* Free the application settings information after sending to
+      * application.
+      */
+-    do_in_jni_thread(base::BindOnce(cleanup_app_attr_val_txt_response, p_app_settings));
++    cleanup_app_attr_val_txt_response(p_app_settings);
+     p_app_settings->num_attrs = 0;
+   }
+ }
+diff --git a/system/btif/src/btif_storage.cc b/system/btif/src/btif_storage.cc
+index 2373daf6cf5e8bf89a2ce56440b7be04c0c6aaba..f73c2727cc55e64f1ba1b0b57ed20edbf0070993 100644
+--- a/system/btif/src/btif_storage.cc
++++ b/system/btif/src/btif_storage.cc
+@@ -316,7 +316,8 @@ static bool cfg2prop(const RawAddress* addr, bt_property_t* prop) {
+ 
+       if (btif_config_get_str(bdstr, key, value, &size)) {
+         Uuid* p_uuid = reinterpret_cast<Uuid*>(prop->val);
+-        size_t num_uuids = btif_split_uuids_string(value, p_uuid, BT_MAX_NUM_UUIDS);
++        size_t num_uuids =
++                btif_split_uuids_string(value, p_uuid, prop->len / sizeof(Uuid));
+         prop->len = num_uuids * sizeof(Uuid);
+         ret = true;
+       } else {
+diff --git a/system/btif/test/btif_rc_test.cc b/system/btif/test/btif_rc_test.cc
+index 22b3ea153038f155dc1d39b8a84467b7ae543a8d..a3e3ede0eca114758027bb1571cbc0e17016771e 100644
+--- a/system/btif/test/btif_rc_test.cc
++++ b/system/btif/test/btif_rc_test.cc
+@@ -22,6 +22,7 @@
+ #include <hardware/bluetooth.h>
+ #include <unistd.h>
+ 
++#include <algorithm>
+ #include <cstdint>
+ #include <future>
+ #include <shared_mutex>
+@@ -89,11 +90,25 @@ bool btif_av_is_sink_enabled(void) { return true; }
+ RawAddress btif_av_sink_active_peer(void) { return RawAddress(); }
+ RawAddress btif_av_source_active_peer(void) { return RawAddress(); }
+ bool btif_av_stream_started_ready(const A2dpType /*local_a2dp_type*/) { return false; }
+-BtStatus btif_transfer_context(tBTIF_CBACK* /*p_cback*/, uint16_t /*event*/, char* /*p_params*/,
+-                               int /*param_len*/, tBTIF_COPY_CBACK* /*p_copy_cback*/) {
++BtStatus btif_transfer_context(tBTIF_CBACK* p_cback, uint16_t event, char* p_params,
++                               int param_len, tBTIF_COPY_CBACK* p_copy_cback) {
+   inc_func_call_count("btif_transfer_context");
++  if (p_cback) {
++    if (param_len > 0 && p_params != nullptr) {
++      std::vector<char> buf(param_len);
++      if (p_copy_cback) {
++        p_copy_cback(event, buf.data(), p_params);
++      } else {
++        std::copy_n(p_params, param_len, buf.begin());
++      }
++      p_cback(event, buf.data());
++    } else {
++      p_cback(event, nullptr);
++    }
++  }
+   return BtifStatus();
+ }
++
+ static bool btif_av_src_sink_coexist_enabled_value = true;
+ static void set_btif_av_src_sink_coexist_enabled(bool value) {
+   btif_av_src_sink_coexist_enabled_value = value;
+@@ -192,9 +207,7 @@ static btrc_ctrl_callbacks_t default_btrc_ctrl_callbacks = {
+         .setplayerappsetting_rsp_cb = [](const RawAddress& /* bd_addr */,
+                                          uint8_t /* accepted */) { FAIL(); },
+         .playerapplicationsetting_cb = [](const RawAddress& /* bd_addr */, uint8_t /* num_attr */,
+-                                          btrc_player_app_attr_t* /* app_attrs */,
+-                                          uint8_t /* num_ext_attr */,
+-                                          btrc_player_app_ext_attr_t* /* ext_attrs */) { FAIL(); },
++                                          btrc_player_app_attr_t* /* app_attrs */) { FAIL(); },
+         .playerapplicationsetting_changed_cb =
+                 [](const RawAddress& /* bd_addr */, const btrc_player_settings_t& /* vals */) {
+                   FAIL();
+@@ -751,8 +764,7 @@ TEST_F(BtifRcWithCallbacksTest, handle_notifications_rsp_changed_default) {
+ 
+ TEST_F(BtifRcWithCallbacksTest, handle_app_val_response) {
+   btrc_ctrl_callbacks.playerapplicationsetting_cb = [](const RawAddress&, uint8_t,
+-                                                       btrc_player_app_attr_t*, uint8_t,
+-                                                       btrc_player_app_ext_attr_t*) {};
++                                                       btrc_player_app_attr_t*) {};
+ 
+   btif_rc_device_cb_t* p_dev =
+           bluetooth::testing::avrc::btif_rc_ctrl_get_interface()->get_device_cb(0);
+@@ -1992,8 +2004,7 @@ TEST_F(BtifRcHandlerTest, handle_app_attr_txt_response_success) {
+ 
+ TEST_F(BtifRcHandlerTest, handle_app_attr_txt_response_error_status) {
+   btrc_ctrl_callbacks.playerapplicationsetting_cb = [](const RawAddress&, uint8_t,
+-                                                       btrc_player_app_attr_t*, uint8_t,
+-                                                       btrc_player_app_ext_attr_t*) {};
++                                                       btrc_player_app_attr_t*) {};
+   btif_rc_device_cb_t* p_dev =
+           bluetooth::testing::avrc::btif_rc_ctrl_get_interface()->get_device_cb(0);
+   tBTA_AV_META_MSG meta_msg = {.rc_handle = kRcHandle};
+@@ -2128,8 +2139,7 @@ TEST_F(BtifRcHandlerTest, handle_set_browsed_player_error) {
+ 
+ TEST_F(BtifRcHandlerTest, handle_app_attr_value_rsp) {
+   btrc_ctrl_callbacks.playerapplicationsetting_cb = [](const RawAddress&, uint8_t,
+-                                                       btrc_player_app_attr_t*, uint8_t,
+-                                                       btrc_player_app_ext_attr_t*) {};
++                                                       btrc_player_app_attr_t*) {};
+ 
+   btif_rc_device_cb_t* p_dev =
+           bluetooth::testing::avrc::btif_rc_ctrl_get_interface()->get_device_cb(0);
+diff --git a/system/btif/test/btif_storage_test.cc b/system/btif/test/btif_storage_test.cc
+index 6c9ef96cfa4436c83c02fc9b61bd5e16cce83424..00c3d3b7dafa53d87f8b5cdbebd8ee096565a8c2 100644
+--- a/system/btif/test/btif_storage_test.cc
++++ b/system/btif/test/btif_storage_test.cc
+@@ -51,3 +51,20 @@ TEST(BtifStorageTest, test_uuid_split_partial) {
+   size_t num_uuids = btif_split_uuids_string(s1, uuids, 1);
+   EXPECT_EQ(num_uuids, 1u);
+ }
++
++TEST(BtifStorageTest, test_uuid_split_zero_limit) {
++  const char* s1 = "e39c6285-867f-4b1d-9db0-35fbd9aebf22 e39c6285-867f-4b1d-9db0-35fbd9aebf23";
++
++  Uuid uuids[2];
++  // Intentionally set all to verify they aren't overwritten when limit is 0
++  const uint8_t fill[] = {0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
++                          0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff};
++  uuids[0] = Uuid::From128BitBE(fill);
++  uuids[1] = Uuid::From128BitBE(fill);
++
++  size_t num_uuids = btif_split_uuids_string(s1, uuids, 0);
++  EXPECT_EQ(num_uuids, 0u);
++  EXPECT_EQ(0, memcmp(uuids[0].To128BitBE().data(), fill, sizeof(fill)));
++  EXPECT_EQ(0, memcmp(uuids[1].To128BitBE().data(), fill, sizeof(fill)));
++}
++
+diff --git a/system/gd/hal/snoop_logger.cc b/system/gd/hal/snoop_logger.cc
+index 9d677bb6c6daab6787764408ae922363a7c30510..fd8925d1257bab80841b4bd4015196ff6d429c2e 100644
+--- a/system/gd/hal/snoop_logger.cc
++++ b/system/gd/hal/snoop_logger.cc
+@@ -1130,7 +1130,7 @@ void SnoopLogger::FilterCapturedPacket(HciPacket& packet, Direction direction, P
+       IsFilterEnabled(kBtSnoopLogFilterProfileMapModeProperty)) {
+     // If HeadersFiltered applied, do not use ProfilesFiltered
+     if (length == ntohl(header.length_original)) {
+-      if (packet.size() + EXTRA_BUF_SIZE > DEFAULT_PACKET_SIZE) {
++      if (packet.size() + EXTRA_BUF_SIZE <= DEFAULT_PACKET_SIZE) {
+         // Add additional bytes for magic string in case
+         // payload length is less than the length of magic string.
+         packet.resize((size_t)(packet.size() + EXTRA_BUF_SIZE));
+@@ -1150,6 +1150,8 @@ void SnoopLogger::FilterCapturedPacket(HciPacket& packet, Direction direction, P
+       length = L2CAP_HEADER_SIZE + PACKET_TYPE_LENGTH;
+     }
+   }
++
++  length = std::min(length, static_cast<uint32_t>(packet.size() + PACKET_TYPE_LENGTH));
+ }
+ 
+ void SnoopLogger::Capture(const HciPacket& immutable_packet, Direction direction, PacketType type) {
+diff --git a/system/gd/hal/snoop_logger_test.cc b/system/gd/hal/snoop_logger_test.cc
+index c54601c769d657e74963b1d17c94d300905b2153..38521fe7c2a17920724b94f774a85f6e3e483ad7 100644
+--- a/system/gd/hal/snoop_logger_test.cc
++++ b/system/gd/hal/snoop_logger_test.cc
+@@ -111,7 +111,11 @@ static const std::vector<bluetooth::hal::HciPacket> kTestData = {
+         {0x02, 0x20, 0x11, 0x00, 0x0d, 0x00, 0x41, 0x00, 0x9d, 0xef, 0x43,
+          0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00},
+         {0x02, 0x00, 0x12, 0x00, 0x0e, 0x00, 0x40, 0x00, 0x9f, 0xff, 0x11,
+-         0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00}};
++         0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00},
++        // Short packet (incoming) - L2CAP CID: 0x0041 (local_cid)
++        {0x02, 0x20, 0x04, 0x00, 0x00, 0x00, 0x41, 0x00},
++        // Short packet (outgoing) - L2CAP CID: 0x0040 (remote_cid)
++        {0x02, 0x00, 0x04, 0x00, 0x00, 0x00, 0x40, 0x00}};
+ 
+ }  // namespace
+ 
+@@ -960,7 +964,7 @@ TEST_F(SnoopLoggerTest, profiles_filtered_pbap_magic_test) {
+               (filterMapModeProperty->find(SnoopLogger::kBtSnoopLogFilterProfileModeMagic) !=
+                std::string::npos));
+ 
+-  auto snoop_logger = NewSnoopLogger(15, SnoopLogger::kBtSnoopLogModeFiltered, false, false);
++  auto snoop_logger = NewSnoopLogger(20, SnoopLogger::kBtSnoopLogModeFiltered, false, false);
+ 
+   snoop_logger->SetL2capChannelOpen(conn_handle, local_cid, remote_cid, psm, false);
+   snoop_logger->SetRfcommPortOpen(conn_handle, local_cid, dlci, profile_uuid_pbap, flow);
+@@ -1025,7 +1029,7 @@ TEST_F(SnoopLoggerTest, profiles_filtered_pbap_header_test) {
+               (filterMapModeProperty->find(SnoopLogger::kBtSnoopLogFilterProfileModeHeader) !=
+                std::string::npos));
+ 
+-  auto snoop_logger = NewSnoopLogger(15, SnoopLogger::kBtSnoopLogModeFiltered, false, false);
++  auto snoop_logger = NewSnoopLogger(20, SnoopLogger::kBtSnoopLogModeFiltered, false, false);
+ 
+   snoop_logger->SetL2capChannelOpen(conn_handle, local_cid, remote_cid, psm, false);
+   snoop_logger->SetRfcommPortOpen(conn_handle, local_cid, dlci, profile_uuid_pbap, flow);
+@@ -1090,7 +1094,7 @@ TEST_F(SnoopLoggerTest, profiles_filtered_pbap_fullfilter_test) {
+               (filterMapModeProperty->find(SnoopLogger::kBtSnoopLogFilterProfileModeFullfillter) !=
+                std::string::npos));
+ 
+-  auto snoop_logger = NewSnoopLogger(15, SnoopLogger::kBtSnoopLogModeFiltered, false, false);
++  auto snoop_logger = NewSnoopLogger(20, SnoopLogger::kBtSnoopLogModeFiltered, false, false);
+ 
+   snoop_logger->SetL2capChannelOpen(conn_handle, local_cid, remote_cid, psm, false);
+   snoop_logger->SetRfcommPortOpen(conn_handle, local_cid, dlci, profile_uuid_pbap, flow);
+diff --git a/system/gd/hci/hci_layer.cc b/system/gd/hci/hci_layer.cc
+index fd85769d455daf7b76a5c258d16dded1df0e7310..fd1c5bacd855945cebcc763fc1e1e68cfccb7841 100644
+--- a/system/gd/hci/hci_layer.cc
++++ b/system/gd/hci/hci_layer.cc
+@@ -253,8 +253,15 @@ struct HciLayer::impl {
+       common::StopWatch::DumpStopWatchLog();
+       return;
+     }
+-    log::assert_that(waiting_command_ == op_code, "Waiting for {}, got {}",
+-                     OpCodeText(waiting_command_), OpCodeText(op_code));
++    if (waiting_command_ != op_code) {
++      // Some controllers can deliver a stale Command Complete after the next command has
++      // already been sent. Keep waiting for the outstanding command instead of aborting the
++      // Bluetooth process. The matching response or the existing HCI timeout will resolve the
++      // queue without invoking a callback for the stale event.
++      log::warn("Ignoring unexpected {} response while waiting for {} (got {})", logging_id,
++                OpCodeText(waiting_command_), OpCodeText(op_code));
++      return;
++    }
+ 
+     bool is_vendor_specific = (static_cast<int>(op_code) & (0x3f << 10)) == (0x3f << 10);
+     using WaitingFor = CommandQueueEntry::WaitingFor;
+diff --git a/system/gd/hci/hci_layer_unittest.cc b/system/gd/hci/hci_layer_unittest.cc
+index 27effddd739224520e3685095fccf27e9e966286..23de9e83f24996a5c383d9ff5c869dfb205da7f3 100644
+--- a/system/gd/hci/hci_layer_unittest.cc
++++ b/system/gd/hci/hci_layer_unittest.cc
+@@ -500,5 +500,31 @@ TEST_F(HciLayerTest, command_status_callback_is_invoked_with_failure_status) {
+   sync_handler();
+ }
+ 
++TEST_F(HciLayerTest, stale_command_response_is_ignored_while_waiting_for_current_command) {
++  std::promise<OpCode> callback_promise;
++  auto callback_future = callback_promise.get_future();
++
++  FailIfResetNotSent();
++  hal_->InjectEvent(ResetCompleteBuilder::Create(1, ErrorCode::SUCCESS));
++  hci_->EnqueueCommand(
++          ReadClockOffsetBuilder::Create(0x001),
++          client_handler_->BindOnce(
++                  [](std::promise<OpCode> promise, CommandStatusView view) {
++                    ASSERT_TRUE(view.IsValid());
++                    promise.set_value(view.GetCommandOpCode());
++                  },
++                  std::move(callback_promise)));
++
++  hal_->InjectEvent(CommandStatusBuilder::Create(ErrorCode::SUCCESS, 1,
++                                                 OpCode::LE_SET_EXTENDED_SCAN_ENABLE,
++                                                 std::make_unique<RawBuilder>()));
++  sync_handler();
++  ASSERT_EQ(std::future_status::timeout, callback_future.wait_for(10ms));
++
++  hal_->InjectEvent(ReadClockOffsetStatusBuilder::Create(ErrorCode::SUCCESS, 1));
++  ASSERT_EQ(std::future_status::ready, callback_future.wait_for(1s));
++  ASSERT_EQ(OpCode::READ_CLOCK_OFFSET, callback_future.get());
++}
++
+ }  // namespace hci
+ }  // namespace bluetooth
+diff --git a/system/gd/hci/msft.cc b/system/gd/hci/msft.cc
+index 4c48924f3887120b6230cfbae419ff2b72e2eb12..17a85042940cad9d2fe71fcab91f5d0fd699c314 100644
+--- a/system/gd/hci/msft.cc
++++ b/system/gd/hci/msft.cc
+@@ -74,6 +74,11 @@ struct MsftExtensionManager::impl {
+   void handle_le_monitor_device_event(MsftLeMonitorDeviceEventPayloadView view) {
+     log::assert_that(view.IsValid(), "assert failed: view.IsValid()");
+ 
++    if (scanning_callbacks_ == nullptr) {
++      log::warn("scanning_callbacks_ is null, dropping Microsoft vendor event.");
++      return;
++    }
++
+     // The monitor state is 0x00 when the controller stops monitoring the device.
+     if (view.GetMonitorState() == 0x00 || view.GetMonitorState() == 0x01) {
+       AdvertisingFilterOnFoundOnLostInfo on_found_on_lost_info;
+@@ -337,7 +342,7 @@ struct MsftExtensionManager::impl {
+   hal::HciHal* hal_;
+   hci::HciInterface* hci_layer_;
+   Msft msft_;
+-  ScanningCallback* scanning_callbacks_;
++  ScanningCallback* scanning_callbacks_{nullptr};
+ };
+ 
+ MsftExtensionManager::MsftExtensionManager(os::Handler* handler, hal::HciHal* hal,
+diff --git a/system/include/hardware/bt_rc.h b/system/include/hardware/bt_rc.h
+index a1ff63a3c60cb82359a4c6eeaf0d196dca15cd96..dee592a3da04caf028d2d23902b709050a1411ca 100644
+--- a/system/include/hardware/bt_rc.h
++++ b/system/include/hardware/bt_rc.h
+@@ -268,9 +268,7 @@ typedef void (*btrc_ctrl_setplayerapplicationsetting_rsp_callback)(const RawAddr
+ 
+ typedef void (*btrc_ctrl_playerapplicationsetting_callback)(const RawAddress& bd_addr,
+                                                             uint8_t num_attr,
+-                                                            btrc_player_app_attr_t* app_attrs,
+-                                                            uint8_t num_ext_attr,
+-                                                            btrc_player_app_ext_attr_t* ext_attrs);
++                                                            btrc_player_app_attr_t* app_attrs);
+ 
+ typedef void (*btrc_ctrl_playerapplicationsetting_changed_callback)(
+         const RawAddress& bd_addr, const btrc_player_settings_t& vals);
+diff --git a/system/rust/private_gatt/src/gatt/ffi.rs b/system/rust/private_gatt/src/gatt/ffi.rs
+index a884a10e3a06b4130ce595a0220e6e1d7441c3ee..0a346ae430525706bfaf7f8b044e2226b425daf5 100644
+--- a/system/rust/private_gatt/src/gatt/ffi.rs
++++ b/system/rust/private_gatt/src/gatt/ffi.rs
+@@ -471,6 +471,25 @@ impl Drop for PrivateGattServerManager {
+     }
+ }
+ 
++// These are the GATT_PERM_* security bits in stack/include/gatt_api.h.
++// The isolated server does not have a link-security context. Do not discard
++// these requirements and expose an operation as if it were unrestricted.
++const SECURE_READ_PERMISSIONS: u16 = (1 << 1) | (1 << 2) | (1 << 9);
++const SECURE_WRITE_PERMISSIONS: u16 = (1 << 5) | (1 << 6) | (1 << 7) | (1 << 8);
++
++fn characteristic_permissions(record: &GattRecord) -> AttPermissions {
++    let mut permissions = AttPermissions::from_bits_truncate(record.properties);
++    if record.permissions & SECURE_READ_PERMISSIONS != 0 {
++        permissions.remove(AttPermissions::READABLE | AttPermissions::INDICATE);
++    }
++    if record.permissions & SECURE_WRITE_PERMISSIONS != 0 {
++        permissions.remove(
++            AttPermissions::WRITABLE_WITH_RESPONSE | AttPermissions::WRITABLE_WITHOUT_RESPONSE,
++        );
++    }
++    permissions
++}
++
+ fn consume_descriptors<'a>(
+     records: &mut Peekable<impl Iterator<Item = &'a GattRecord>>,
+ ) -> Vec<GattDescriptorWithHandle> {
+@@ -479,8 +498,14 @@ fn consume_descriptors<'a>(
+         records.next_if(|record| record.record_type == GattRecordType::Descriptor)
+     {
+         let mut att_permissions = AttPermissions::empty();
+-        att_permissions.set(AttPermissions::READABLE, permissions & 0x01 != 0);
+-        att_permissions.set(AttPermissions::WRITABLE_WITH_RESPONSE, permissions & 0x10 != 0);
++        att_permissions.set(
++            AttPermissions::READABLE,
++            permissions & 0x01 != 0 && permissions & SECURE_READ_PERMISSIONS == 0,
++        );
++        att_permissions.set(
++            AttPermissions::WRITABLE_WITH_RESPONSE,
++            permissions & 0x10 != 0 && permissions & SECURE_WRITE_PERMISSIONS == 0,
++        );
+ 
+         out.push(GattDescriptorWithHandle {
+             handle: AttHandle(*attribute_handle),
+@@ -511,7 +536,7 @@ fn records_to_service(service_records: &[GattRecord]) -> Result<GattServiceWithH
+                 characteristics.push(GattCharacteristicWithHandle {
+                     handle: AttHandle(record.attribute_handle),
+                     type_: record.uuid,
+-                    permissions: AttPermissions::from_bits_truncate(record.properties),
++                    permissions: characteristic_permissions(record),
+                     descriptors: consume_descriptors(&mut service_records),
+                 });
+             }
+@@ -571,6 +596,50 @@ mod test {
+         }
+     }
+ 
++    #[test]
++    fn protected_characteristic_is_not_exposed_as_unrestricted() {
++        for mask in [1 << 1, 1 << 2, 1 << 9] {
++            let mut record = make_characteristic_record(
++                CHARACTERISTIC_UUID,
++                CHARACTERISTIC_HANDLE,
++                (AttPermissions::READABLE
++                    | AttPermissions::INDICATE
++                    | AttPermissions::WRITABLE_WITH_RESPONSE)
++                    .bits(),
++            );
++            record.permissions = mask | 0x01;
++            let service =
++                records_to_service(&[make_service_record(SERVICE_UUID, SERVICE_HANDLE), record])
++                    .unwrap();
++            let permissions = service.characteristics[0].permissions;
++            assert!(!permissions.contains(AttPermissions::INDICATE));
++            assert!(!permissions.contains(AttPermissions::READABLE));
++            assert!(permissions.contains(AttPermissions::WRITABLE_WITH_RESPONSE));
++        }
++    }
++
++    #[test]
++    fn protected_write_does_not_enable_an_unrestricted_write() {
++        for mask in [1 << 5, 1 << 6, 1 << 7, 1 << 8] {
++            let mut record = make_characteristic_record(
++                CHARACTERISTIC_UUID,
++                CHARACTERISTIC_HANDLE,
++                (AttPermissions::READABLE
++                    | AttPermissions::WRITABLE_WITH_RESPONSE
++                    | AttPermissions::WRITABLE_WITHOUT_RESPONSE)
++                    .bits(),
++            );
++            record.permissions = mask | 0x10;
++            let service =
++                records_to_service(&[make_service_record(SERVICE_UUID, SERVICE_HANDLE), record])
++                    .unwrap();
++            let permissions = service.characteristics[0].permissions;
++            assert!(!permissions.contains(AttPermissions::WRITABLE_WITH_RESPONSE));
++            assert!(!permissions.contains(AttPermissions::WRITABLE_WITHOUT_RESPONSE));
++            assert!(permissions.contains(AttPermissions::READABLE));
++        }
++    }
++
+     fn make_descriptor_record(uuid: Uuid, handle: AttHandle, permissions: u16) -> GattRecord {
+         GattRecord {
+             uuid,
+@@ -608,6 +677,29 @@ mod test {
+         assert!(res.is_err());
+     }
+ 
++    #[test]
++    fn protected_descriptors_are_not_exposed_as_unrestricted() {
++        for (mask, blocked, preserved) in [
++            (1 << 1, AttPermissions::READABLE, AttPermissions::WRITABLE_WITH_RESPONSE),
++            (1 << 2, AttPermissions::READABLE, AttPermissions::WRITABLE_WITH_RESPONSE),
++            (1 << 9, AttPermissions::READABLE, AttPermissions::WRITABLE_WITH_RESPONSE),
++            (1 << 5, AttPermissions::WRITABLE_WITH_RESPONSE, AttPermissions::READABLE),
++            (1 << 6, AttPermissions::WRITABLE_WITH_RESPONSE, AttPermissions::READABLE),
++            (1 << 7, AttPermissions::WRITABLE_WITH_RESPONSE, AttPermissions::READABLE),
++            (1 << 8, AttPermissions::WRITABLE_WITH_RESPONSE, AttPermissions::READABLE),
++        ] {
++            let service = records_to_service(&[
++                make_service_record(SERVICE_UUID, SERVICE_HANDLE),
++                make_characteristic_record(CHARACTERISTIC_UUID, CHARACTERISTIC_HANDLE, 0),
++                make_descriptor_record(DESCRIPTOR_UUID, AttHandle(3), 0x11 | mask),
++            ])
++            .unwrap();
++            let permissions = service.characteristics[0].descriptors[0].permissions;
++            assert!(!permissions.contains(blocked));
++            assert!(permissions.contains(preserved));
++        }
++    }
++
+     #[test]
+     fn test_service_with_single_characteristic() {
+         let service = records_to_service(&[
+diff --git a/system/stack/a2dp/a2dp_vendor_opus_decoder.cc b/system/stack/a2dp/a2dp_vendor_opus_decoder.cc
+index 4d2967c2439de124c8edc66d3341f4f89fe56561..527cd89814b057c32bf12545a589576fc7efdb26 100644
+--- a/system/stack/a2dp/a2dp_vendor_opus_decoder.cc
++++ b/system/stack/a2dp/a2dp_vendor_opus_decoder.cc
+@@ -117,38 +117,41 @@ bool a2dp_vendor_opus_decoder_decode_packet(BT_HDR* p_buf) {
+   numFrames = opus_packet_get_nb_frames(pBuffer, bufferSize);
+   frameSize = opus_packet_get_samples_per_frame(pBuffer, A2DP_OPUS_CODEC_DEFAULT_SAMPLERATE);
+   frameLen = opus_packet_get_nb_samples(pBuffer, bufferSize, A2DP_OPUS_CODEC_DEFAULT_SAMPLERATE);
+-  uint32_t num_frames = pBuffer[0] & 0xf;
+-
+-  log::error("numframes {} framesize {} framelen {} bufferSize {}", num_frames, frameSize, frameLen,
+-             bufferSize);
+-  log::error("numChannels {} numFrames {} offset {}", numChannels, numFrames, p_buf->offset);
+-
+-  for (uint32_t frame = 0; frame < numFrames; ++frame) {
+-    {
+-      numChannels = opus_packet_get_nb_channels(pBuffer);
+-
+-      ret_val = opus_decode(a2dp_opus_decoder_cb.opus_handle,
+-                            reinterpret_cast<unsigned char*>(pBuffer), bufferSize,
+-                            a2dp_opus_decoder_cb.decode_buf, A2DP_OPUS_DECODE_BUFFER_LENGTH,
+-                            0 /* flags */);
+-
+-      if (ret_val < OPUS_OK) {
+-        log::error("Opus DecodeFrame failed {}, applying concealment", ret_val);
+-        ret_val = opus_decode(a2dp_opus_decoder_cb.opus_handle, NULL, 0,
+-                              a2dp_opus_decoder_cb.decode_buf, A2DP_OPUS_DECODE_BUFFER_LENGTH,
+-                              0 /* flags */);
+-      }
+-
+-      if (ret_val < OPUS_OK) {
+-        log::error("Opus DecodeFrame retry failed with {}, dropping packet", ret_val);
+-        return false;
+-      }
+-
+-      size_t frame_len = ret_val * numChannels * sizeof(a2dp_opus_decoder_cb.decode_buf[0]);
+-      a2dp_opus_decoder_cb.decode_callback(
+-              reinterpret_cast<uint8_t*>(a2dp_opus_decoder_cb.decode_buf), frame_len);
+-    }
++
++  if (numChannels != 1 && numChannels != 2) {
++    log::error("Invalid numChannels {} in Opus packet", numChannels);
++    return false;
++  }
++
++  log::info("numChannels={} numFrames={} frameSize={} frameLen={} bufferSize={} offset={}",
++               numChannels, numFrames, frameSize, frameLen, bufferSize, p_buf->offset);
++
++  ret_val = opus_decode(
++          a2dp_opus_decoder_cb.opus_handle, reinterpret_cast<unsigned char*>(pBuffer), bufferSize,
++          a2dp_opus_decoder_cb.decode_buf,
++          A2DP_OPUS_DECODE_BUFFER_LENGTH / (A2DP_OPUS_CODEC_OUTPUT_CHS * sizeof(int16_t)),
++          0 /* flags */);
++
++  if (ret_val < OPUS_OK) {
++    log::error("Opus DecodeFrame failed {}, applying concealment", ret_val);
++    ret_val = opus_decode(
++            a2dp_opus_decoder_cb.opus_handle, NULL, 0, a2dp_opus_decoder_cb.decode_buf,
++            A2DP_OPUS_DECODE_BUFFER_LENGTH / (A2DP_OPUS_CODEC_OUTPUT_CHS * sizeof(int16_t)),
++            0 /* flags */);
+   }
++
++  if (ret_val < OPUS_OK) {
++    log::error("Opus DecodeFrame retry failed with {}, dropping packet", ret_val);
++    return false;
++  }
++
++  // The output size is determined by the codec channel selection, not the number of
++  // channels in the frame. Opus is always configured as stereo.
++  size_t frame_len =
++          ret_val * A2DP_OPUS_CODEC_OUTPUT_CHS * sizeof(a2dp_opus_decoder_cb.decode_buf[0]);
++  a2dp_opus_decoder_cb.decode_callback(reinterpret_cast<uint8_t*>(a2dp_opus_decoder_cb.decode_buf),
++                                       frame_len);
++
+   return true;
+ }
+ 
+diff --git a/system/stack/btm/btm_ble_sec.cc b/system/stack/btm/btm_ble_sec.cc
+index 9ee6a07b33efc505b464007a411097fa36299374..d50cdf238cbd447297d787d1f7b46080e3a824c8 100644
+--- a/system/stack/btm/btm_ble_sec.cc
++++ b/system/stack/btm/btm_ble_sec.cc
+@@ -987,6 +987,21 @@ tBTM_STATUS btm_ble_start_encrypt(const RawAddress& bda, bool use_stk, Octet16*
+  *
+  ******************************************************************************/
+ static void btm_ble_notify_enc_cmpl(const RawAddress& bd_addr, bool encr_enable) {
++  if (BtmDevice* device = btm_get_dev(bd_addr); device != nullptr) {
++    const auto& pairing = BtmSecurity::Get();
++    const bool pairing_this_device =
++            (pairing.pairing_flags_ & BTM_PAIR_FLAGS_LE_ACTIVE) &&
++            (pairing.link_spec_.addrt.bda == device->bd_addr ||
++             pairing.link_spec_.addrt.bda == device->ble.pseudo_addr ||
++             pairing.link_spec_.addrt.bda == device->ble.identity_address_with_type.bda);
++    if (!encr_enable || !pairing_this_device) {
++      btm_sec_complete_server_encrypt_requests(
++              *device, BT_TRANSPORT_LE,
++              encr_enable && device->sec_rec.is_le_device_encrypted()
++                      ? tBTM_STATUS::BTM_SUCCESS
++                      : tBTM_STATUS::BTM_ERR_PROCESSING);
++    }
++  }
+   if (encr_enable) {
+     uint8_t remote_lmp_version = 0;
+     if (!get_btm_client_interface().peer.BTM_ReadRemoteVersion(bd_addr, &remote_lmp_version,
+@@ -1322,7 +1337,8 @@ void btm_ble_connection_established(const RawAddress& bda) {
+           interop_match_name(INTEROP_DISABLE_READ_LE_APPEARANCE, (const char*)remote_name)) {
+         log::warn("Name {} matches IOP database, not reading appearance for {}",
+                   (const char*)remote_name, bda);
+-      } else if (interop_match_manufacturer(INTEROP_DISABLE_READ_LE_APPEARANCE, p_device->remote_version_info.manufacturer)) {
++      } else if (interop_match_manufacturer(INTEROP_DISABLE_READ_LE_APPEARANCE,
++                                            p_device->remote_version_info.manufacturer)) {
+         log::warn("Manufacturer {} matches IOP database, not reading appearance for {}",
+                   p_device->remote_version_info.manufacturer, bda);
+       } else {
+@@ -1414,6 +1430,11 @@ static void btm_ble_complete_evt(const RawAddress& bd_addr, BtmDevice* p_device,
+     return;
+   }
+ 
++  if (p_data->complt.reason != SMP_SUCCESS) {
++    btm_sec_complete_server_encrypt_requests(
++            *p_device, p_data->complt.smp_over_br ? BT_TRANSPORT_BR_EDR : BT_TRANSPORT_LE,
++            tBTM_STATUS::BTM_FAILED_ON_SECURITY);
++  }
+   BTM_BLE_SEC_CALLBACK(BTM_LE_COMPLT_EVT, bd_addr, p_data);
+ 
+   if (p_data->complt.smp_over_br) {
+@@ -1507,6 +1528,10 @@ static void btm_ble_complete_evt(const RawAddress& bd_addr, BtmDevice* p_device,
+     btm_ble_notify_enc_cmpl(p_device->ble.pseudo_addr, true);
+   }
+ 
++  if (!p_data->complt.smp_over_br && res == tBTM_STATUS::BTM_SUCCESS &&
++      p_device->sec_rec.is_le_device_encrypted()) {
++    btm_sec_complete_server_encrypt_requests(*p_device, BT_TRANSPORT_LE, res);
++  }
+   btm_sec_dev_rec_cback_event(p_device, res, true);
+ }
+ 
+diff --git a/system/stack/btm/btm_dev.cc b/system/stack/btm/btm_dev.cc
+index 0d5ff48c5c1e406add29770ae78f34cc9ce2978d..36e13577164ad7cc83f4bcddf20b5552ae19ebab 100644
+--- a/system/stack/btm/btm_dev.cc
++++ b/system/stack/btm/btm_dev.cc
+@@ -614,7 +614,11 @@ static void consolidate_dev(BtmDevice* p_target, BtmDevice* p_device) {
+   p_target->ble = temp_dev.ble;
+   p_target->sec_rec.ble_keys = temp_dev.sec_rec.ble_keys;
+   p_target->ble_hci_handle = temp_dev.ble_hci_handle;
+-  p_target->sec_rec.enc_key_size = temp_dev.sec_rec.enc_key_size;
++  if (p_target->hci_handle != HCI_INVALID_HANDLE && p_target->hci_handle == temp_dev.hci_handle) {
++    p_target->sec_rec.enc_key_size = temp_dev.sec_rec.enc_key_size;
++  } else if (p_target->hci_handle == HCI_INVALID_HANDLE) {
++    p_target->sec_rec.enc_key_size = 0;
++  }
+   p_target->sec_rec.le_enc_key_size = temp_dev.sec_rec.le_enc_key_size;
+   p_target->conn_params = temp_dev.conn_params;
+   p_target->device_type |= temp_dev.device_type;
+diff --git a/system/stack/btm/btm_sec.cc b/system/stack/btm/btm_sec.cc
+index 2ccbbccc1b286f8b418b28fd5adc481d1f0336cf..fa562b580edfe23741bc846b8a3a79ecd8ad1fa1 100644
+--- a/system/stack/btm/btm_sec.cc
++++ b/system/stack/btm/btm_sec.cc
+@@ -127,7 +127,7 @@ static uint16_t btm_sec_set_serv_level4_flags(uint16_t cur_security, bool outgoi
+ 
+ static void btm_sec_queue_encrypt_request(const RawAddress& bd_addr, tBT_TRANSPORT transport,
+                                           tBTM_BLE_SEC_ACT sec_act, tBTM_SEC_CALLBACK* callback,
+-                                          void* ref);
++                                          void* ref, bool server_request = false);
+ static void btm_sec_check_pending_enc_req(BtmDevice* p_device, tBT_TRANSPORT transport,
+                                           bool encrypted);
+ 
+@@ -923,9 +923,12 @@ tBTM_LINK_KEY_TYPE btm_sec_get_device_link_key_type(const RawAddress& bd_addr) {
+  *                  tBTM_STATUS::BTM_MODE_UNSUPPORTED - if security manager not linked in.
+  *
+  ******************************************************************************/
+-tBTM_STATUS btm_set_encryption(const RawAddress& bd_addr, tBT_TRANSPORT transport,
+-                               tBTM_SEC_CALLBACK* p_callback, void* p_ref_data,
+-                               tBTM_BLE_SEC_ACT sec_act) {
++static tBTM_STATUS set_encryption(const RawAddress& bd_addr, tBT_TRANSPORT transport,
++                                  tBTM_SEC_CALLBACK* p_callback, void* p_ref_data,
++                                  tBTM_BLE_SEC_ACT sec_act, bool server_request) {
++  if (server_request && !com_android_bluetooth_flags_force_encryption_post_successful_pairing()) {
++    return tBTM_STATUS::BTM_MODE_UNSUPPORTED;
++  }
+   BtmDevice* p_device = btm_get_dev(bd_addr);
+   if (p_device == nullptr) {
+     log::error("Unknown device {}", bd_addr);
+@@ -984,7 +987,13 @@ tBTM_STATUS btm_set_encryption(const RawAddress& bd_addr, tBT_TRANSPORT transpor
+   if (com_android_bluetooth_flags_force_encryption_post_successful_pairing()) {
+     // Always push the encryption request, so that .callback and .ref will be used while processing
+     // btm_sec_check_pending_enc_req() when encryption is completed.
+-    btm_sec_queue_encrypt_request(bd_addr, transport, sec_act, p_callback, p_ref_data);
++    if (server_request && state == tSECURITY_STATE::IDLE &&
++        p_device->sec_rec.is_security_state_encrypting()) {
++      // Only the other bearer is progressing; it cannot complete this request.
++      return tBTM_STATUS::BTM_BUSY;
++    }
++    btm_sec_queue_encrypt_request(bd_addr, transport, sec_act, p_callback, p_ref_data,
++                                  server_request);
+     if (p_device->sec_rec.is_security_state_encrypting() || state != tSECURITY_STATE::IDLE) {
+       log::warn(
+               "Encryption already in progress, pushing this encryption request, bd_addr: {}, "
+@@ -1035,10 +1044,17 @@ tBTM_STATUS btm_set_encryption(const RawAddress& bd_addr, tBT_TRANSPORT transpor
+ 
+   switch (rc) {
+     case tBTM_STATUS::BTM_CMD_STARTED:
++      break;
+     case tBTM_STATUS::BTM_BUSY:
++      if (server_request) {
++        btm_sec_cancel_server_encrypt_request(transport, p_callback, p_ref_data);
++      }
+       break;
+ 
+     default:
++      if (server_request) {
++        btm_sec_cancel_server_encrypt_request(transport, p_callback, p_ref_data);
++      }
+       if (p_callback) {
+         log::debug("Executing encryption callback peer:{} transport:{}", bd_addr,
+                    bt_transport_text(transport));
+@@ -1055,6 +1071,18 @@ tBTM_STATUS btm_set_encryption(const RawAddress& bd_addr, tBT_TRANSPORT transpor
+   return rc;
+ }
+ 
++tBTM_STATUS btm_set_encryption(const RawAddress& bd_addr, tBT_TRANSPORT transport,
++                               tBTM_SEC_CALLBACK* callback, void* reference,
++                               tBTM_BLE_SEC_ACT action) {
++  return set_encryption(bd_addr, transport, callback, reference, action, false);
++}
++
++tBTM_STATUS btm_set_server_encryption(const RawAddress& bd_addr, tBT_TRANSPORT transport,
++                                      tBTM_SEC_CALLBACK* callback, void* reference,
++                                      tBTM_BLE_SEC_ACT action) {
++  return set_encryption(bd_addr, transport, callback, reference, action, true);
++}
++
+ bool btm_sec_is_le_security_pending(const RawAddress& bd_addr) {
+   const BtmDevice* p_device = btm_find_dev(bd_addr);
+   return p_device && (p_device->sec_rec.is_security_state_le_encrypting() ||
+@@ -3005,6 +3033,8 @@ void btm_sec_auth_complete(uint16_t handle, tHCI_STATUS status) {
+             reinterpret_cast<char const*>(p_device->sec_bd_name));
+ 
+     if (status == HCI_ERR_KEY_MISSING) {
++      btm_sec_complete_server_encrypt_requests(*p_device, BT_TRANSPORT_BR_EDR,
++                                               tBTM_STATUS::BTM_ERR_KEY_MISSING);
+       if (is_autonomous_repairing_supported()) {
+         // Reset the security state to IDLE to allow for a new pairing attempt.
+         p_device->sec_rec.classic_link = tSECURITY_STATE::IDLE;
+@@ -3080,6 +3110,11 @@ void btm_sec_auth_complete(uint16_t handle, tHCI_STATUS status) {
+     BtmSecurity::Get().change_pairing_state(BTM_PAIR_STATE_IDLE);
+   }
+ 
++  if (status != HCI_SUCCESS || p_device->sec_rec.is_device_encrypted()) {
++    btm_sec_complete_server_encrypt_requests(
++            *p_device, BT_TRANSPORT_BR_EDR,
++            status == HCI_SUCCESS ? tBTM_STATUS::BTM_SUCCESS : tBTM_STATUS::BTM_FAILED_ON_SECURITY);
++  }
+   if (was_authenticating == false) {
+     if (status != HCI_SUCCESS && old_state != BTM_PAIR_STATE_IDLE) {
+       NotifyBondingChange(*p_device, status);
+@@ -3330,6 +3365,12 @@ void btm_sec_encrypt_change(uint16_t handle, tHCI_STATUS status, uint8_t encr_en
+ 
+   log::debug("after update p_device->sec_rec.sec_flags=0x{:x}", p_device->sec_rec.sec_flags);
+ 
++  if (transport == BT_TRANSPORT_BR_EDR || status != HCI_SUCCESS) {
++    btm_sec_complete_server_encrypt_requests(*p_device, transport,
++                                             status == HCI_SUCCESS && is_encrypted
++                                                     ? tBTM_STATUS::BTM_SUCCESS
++                                                     : tBTM_STATUS::BTM_ERR_PROCESSING);
++  }
+   btm_sec_check_pending_enc_req(p_device, transport, encr_enable != HCI_ENCRYPT_MODE_DISABLED);
+ 
+   if (!from_key_refresh) {
+@@ -3372,8 +3413,8 @@ void btm_sec_encrypt_change(uint16_t handle, tHCI_STATUS status, uint8_t encr_en
+ 
+     return;
+   } else {
+-    /* BR/EDR connection, update the encryption key size to be 16 as always */
+-    p_device->sec_rec.enc_key_size = 16;
++    // Supplied by the validated HCI encryption event/read-key-size completion.
++    p_device->sec_rec.enc_key_size = status == HCI_SUCCESS && encr_enable ? key_size : 0;
+   }
+ 
+   if (status == HCI_SUCCESS && encr_enable && p_device->hci_handle == handle) {
+@@ -3893,6 +3934,8 @@ void btm_sec_disconnected(uint16_t handle, tHCI_REASON reason, std::string comme
+   const tBT_TRANSPORT transport =
+           (handle == p_device->hci_handle) ? BT_TRANSPORT_BR_EDR : BT_TRANSPORT_LE;
+ 
++  btm_sec_complete_server_encrypt_requests(*p_device, transport, tBTM_STATUS::BTM_WRONG_MODE);
++
+   tBT_TRANSPORT pairing_transport =
+           (BtmSecurity::Get().pairing_flags_ & BTM_PAIR_FLAGS_LE_ACTIVE) == 0 ? BT_TRANSPORT_BR_EDR
+                                                                               : BT_TRANSPORT_LE;
+@@ -4082,10 +4125,10 @@ static void read_encryption_key_size_complete_after_key_refresh(uint8_t encr_ena
+ }
+ 
+ void btm_sec_encryption_key_refresh_complete(uint16_t handle, tHCI_STATUS status) {
+-  if (status != HCI_SUCCESS || BTM_IsBleConnection(handle) ||
+-      // Skip encryption key size check when using set_min_encryption_key_size
+-      bluetooth::shim::GetController()->IsSupported(
+-              bluetooth::hci::OpCode::SET_MIN_ENCRYPTION_KEY_SIZE)) {
++  if (BtmDevice* device = btm_get_dev_by_handle(handle); device && device->hci_handle == handle) {
++    device->sec_rec.enc_key_size = 0;
++  }
++  if (status != HCI_SUCCESS || BTM_IsBleConnection(handle)) {
+     btm_sec_encrypt_change(handle, static_cast<tHCI_STATUS>(status),
+                            (status == HCI_SUCCESS) ? 1 : 0, 0, true);
+   } else {
+@@ -4136,8 +4179,8 @@ void btm_sec_link_key_notification(const RawAddress& bda, const Octet16& link_ke
+     p_device->sec_rec.sec_flags |= BTM_SEC_16_DIGIT_PIN_AUTHED;
+   }
+ 
+-  /* BR/EDR connection, update the encryption key size to be 16 as always */
+-  p_device->sec_rec.enc_key_size = 16;
++  // A new link key is not a measurement of this connection's encrypted key size.
++  p_device->sec_rec.enc_key_size = 0;
+   p_device->sec_rec.link_key = link_key;
+ 
+   if (BtmSecurity::Get().pairing_state_ != BTM_PAIR_STATE_IDLE &&
+@@ -5080,7 +5123,7 @@ static bool btm_sec_check_prefetch_pin(BtmDevice* p_device) {
+ 
+ static void btm_sec_queue_encrypt_request(const RawAddress& bd_addr, tBT_TRANSPORT transport,
+                                           tBTM_BLE_SEC_ACT sec_act, tBTM_SEC_CALLBACK* callback,
+-                                          void* ref) {
++                                          void* ref, bool server_request) {
+   if (callback == nullptr) {
+     log::warn("Callback is null, device: {}, transport: {}, sec_act: 0x{:x}", bd_addr, transport,
+               sec_act);
+@@ -5092,12 +5135,14 @@ static void btm_sec_queue_encrypt_request(const RawAddress& bd_addr, tBT_TRANSPO
+           .sec_act = sec_act,
+           .callback = callback,
+           .ref = ref,
++          .server_request = server_request,
+   };
+ 
+   // Insert the request only if it's not already present
+   auto comparator = [req](const tBTM_SEC_REQ& other) {
+     return req.bd_addr == other.bd_addr && req.transport == other.transport &&
+-           req.sec_act == other.sec_act && req.callback == other.callback && req.ref == other.ref;
++           req.sec_act == other.sec_act && req.callback == other.callback && req.ref == other.ref &&
++           req.server_request == other.server_request;
+   };
+   if (std::find_if(BtmSecurity::Get().enc_request_q_.begin(),
+                    BtmSecurity::Get().enc_request_q_.end(),
+@@ -5119,12 +5164,42 @@ static void btm_sec_queue_encrypt_request(const RawAddress& bd_addr, tBT_TRANSPO
+  * Returns          void
+  *
+  ******************************************************************************/
++void btm_sec_cancel_server_encrypt_request(tBT_TRANSPORT transport, tBTM_SEC_CALLBACK* callback,
++                                           void* reference) {
++  std::erase_if(BtmSecurity::Get().enc_request_q_, [&](const tBTM_SEC_REQ& request) {
++    return request.server_request && request.transport == transport &&
++           request.callback == callback && request.ref == reference;
++  });
++}
++
++void btm_sec_complete_server_encrypt_requests(const BtmDevice& device, tBT_TRANSPORT transport,
++                                              tBTM_STATUS result) {
++  std::list<tBTM_SEC_REQ> completed;
++  auto& pending = BtmSecurity::Get().enc_request_q_;
++  for (auto it = pending.begin(); it != pending.end();) {
++    if (!it->server_request || it->transport != transport ||
++        (it->bd_addr != device.bd_addr && it->bd_addr != device.ble.pseudo_addr &&
++         it->bd_addr != device.ble.identity_address_with_type.bda)) {
++      ++it;
++      continue;
++    }
++    auto remove = it++;
++    completed.splice(completed.end(), pending, remove);
++  }
++  // Detach before notifying observers, and let the current native event finish
++  // updating the link state before GATT rechecks it.
++  for (const auto& request : completed) {
++    do_in_main_thread(base::BindOnce(request.callback, request.bd_addr, request.transport,
++                                     request.ref, result));
++  }
++}
++
+ static void btm_sec_check_pending_enc_req(BtmDevice* p_device, tBT_TRANSPORT transport,
+                                           bool encrypted) {
+   // Remove all the encryption requests for the given device and transport, and inform the callers.
+   // If the link is encrypted but the link key is not authenticated, retry the security procedure.
+   auto predicate = [p_device, transport, encrypted](const tBTM_SEC_REQ& req) {
+-    if (req.transport != transport) {
++    if (req.server_request || req.transport != transport) {
+       return false;
+     }
+ 
+diff --git a/system/stack/btm/btm_sec.h b/system/stack/btm/btm_sec.h
+index e1d0f80583bd6a648b2bfb492cc53979dfbe64b6..33d2a90d2679c2b134fbacc0204d5af517fce506 100644
+--- a/system/stack/btm/btm_sec.h
++++ b/system/stack/btm/btm_sec.h
+@@ -248,6 +248,16 @@ tBTM_STATUS btm_set_encryption(const RawAddress& bd_addr, tBT_TRANSPORT transpor
+                                tBTM_SEC_CALLBACK* p_callback, void* p_ref_data,
+                                tBTM_BLE_SEC_ACT sec_act);
+ 
++// Status-bearing server requests use the selected native encryption queue.
++// Cancellation removes only this observer, not another client's pairing work.
++tBTM_STATUS btm_set_server_encryption(const RawAddress& bd_addr, tBT_TRANSPORT transport,
++                                      tBTM_SEC_CALLBACK* callback, void* reference,
++                                      tBTM_BLE_SEC_ACT sec_act);
++void btm_sec_cancel_server_encrypt_request(tBT_TRANSPORT transport, tBTM_SEC_CALLBACK* callback,
++                                           void* reference);
++void btm_sec_complete_server_encrypt_requests(const BtmDevice& device, tBT_TRANSPORT transport,
++                                              tBTM_STATUS result);
++
+ bool btm_sec_is_le_security_pending(const RawAddress& bd_addr);
+ 
+ /*******************************************************************************
+diff --git a/system/stack/btm/btm_sec_int_types.h b/system/stack/btm/btm_sec_int_types.h
+index 139df9ad1ebbff78a200605e0dd36f7c6a9f0f23..ab85212b8c75056a1bf37305e834c56ae2e69a8a 100644
+--- a/system/stack/btm/btm_sec_int_types.h
++++ b/system/stack/btm/btm_sec_int_types.h
+@@ -30,7 +30,7 @@
+  * Local device configuration
+  */
+ typedef struct {
+-  BD_NAME bd_name;      /* local Bluetooth device name */
++  BD_NAME bd_name; /* local Bluetooth device name */
+ 
+   // TODO : Remove when the flag local_pin_key_type is shipped
+   bool pin_type;        /* true if PIN type is fixed */
+@@ -66,10 +66,10 @@ enum tBTM_KEY_MISSING_REASON : uint8_t {
+   BTM_KEY_MISSING_LE_INCOMING_PAIRING
+ };
+ 
+-#define BTM_PAIR_FLAGS_WE_STARTED_DD 0x01    /* We want to do dedicated bonding              */
+-#define BTM_PAIR_FLAGS_PEER_STARTED_DD 0x02  /* Peer initiated dedicated bonding             */
+-#define BTM_PAIR_FLAGS_DISC_WHEN_DONE 0x04   /* Disconnect when done     */
+-#define BTM_PAIR_FLAGS_PIN_REQD 0x08         /* set this bit when pin_callback is called     */
++#define BTM_PAIR_FLAGS_WE_STARTED_DD 0x01   /* We want to do dedicated bonding              */
++#define BTM_PAIR_FLAGS_PEER_STARTED_DD 0x02 /* Peer initiated dedicated bonding             */
++#define BTM_PAIR_FLAGS_DISC_WHEN_DONE 0x04  /* Disconnect when done     */
++#define BTM_PAIR_FLAGS_PIN_REQD 0x08        /* set this bit when pin_callback is called     */
+ // TODO(b/460502961): remove when security_mode_3_pairing is shipped
+ #define BTM_PAIR_FLAGS_PRE_FETCH_PIN 0x10 /* set this bit when pre-fetch pin */
+ 
+@@ -94,6 +94,7 @@ typedef struct {
+   tBTM_BLE_SEC_ACT sec_act;
+   tBTM_SEC_CALLBACK* callback;
+   void* ref;
++  bool server_request{false};
+ } tBTM_SEC_REQ;
+ 
+ /* Define the Device Management control structure
+@@ -101,7 +102,7 @@ typedef struct {
+ typedef struct tBTM_SEC_DEVCB {
+   tBTM_BLE_LOCAL_ID_KEYS id_keys;   /* local BLE ID keys */
+   Octet16 ble_encryption_key_value; /* BLE encryption key */
+-  tBTM_AUTH_REQ loc_auth_req; /* the auth_req flag  */
++  tBTM_AUTH_REQ loc_auth_req;       /* the auth_req flag  */
+ } tBTM_SEC_DEVCB;
+ 
+ /* security action for L2CAP COC channels */
+diff --git a/system/stack/eatt/eatt_impl.h b/system/stack/eatt/eatt_impl.h
+index 27d43bb7c85a7ee477a3b23bc3ee8edfa1c77ece..5121c3b26682f2b17b7d3a6dc9681fae3c4e43f9 100644
+--- a/system/stack/eatt/eatt_impl.h
++++ b/system/stack/eatt/eatt_impl.h
+@@ -122,6 +122,7 @@ struct eatt_impl {
+ 
+   void remove_channel_by_cid(eatt_device* eatt_dev, uint16_t lcid) {
+     auto channel = eatt_dev->eatt_channels[lcid];
++    tGATT_TCB* tcb = eatt_dev->eatt_tcb_;
+     if (!channel->cl_cmd_q_.empty()) {
+       log::warn("Channel {:c}, for device {} is not empty on disconnection.", lcid, channel->bda_);
+       channel->cl_cmd_q_.clear();
+@@ -132,6 +133,9 @@ struct eatt_impl {
+     if (eatt_dev->eatt_channels.size() == 0) {
+       eatt_dev->eatt_tcb_ = NULL;
+     }
++    if (tcb != nullptr) {
++      gatt_server_cancel_bearer(*tcb, lcid);
++    }
+   }
+ 
+   void remove_channel_by_cid(uint16_t lcid) {
+@@ -903,6 +907,9 @@ struct eatt_impl {
+       return;
+     }
+ 
++    tGATT_TCB* tcb = eatt_dev->eatt_tcb_;
++    const uint64_t generation = tcb->server_generation;
++    std::vector<uint16_t> retired_cids;
+     auto iter = eatt_dev->eatt_channels.begin();
+     while (iter != eatt_dev->eatt_channels.end()) {
+       uint16_t cid = iter->first;
+@@ -910,11 +917,18 @@ struct eatt_impl {
+       /* When initiating disconnection, stack will not notify us that it is
+        * done. We need to assume success
+        */
++      retired_cids.push_back(cid);
+       iter = eatt_dev->eatt_channels.erase(iter);
+     }
+     eatt_dev->eatt_tcb_->eatt = 0;
+     eatt_dev->eatt_tcb_ = nullptr;
+     eatt_dev->collision = false;
++    for (uint16_t retired_cid : retired_cids) {
++      if (!tcb->in_use || tcb->server_generation != generation) {
++        break;
++      }
++      gatt_server_cancel_bearer(*tcb, retired_cid);
++    }
+   }
+ 
+   void upper_tester_connect(const RawAddress& bd_addr, eatt_device* eatt_dev, uint8_t role) {
+diff --git a/system/stack/gatt/gatt_api.cc b/system/stack/gatt/gatt_api.cc
+index 9ea8b370b69883c4139c37ec5a362da58afabea5..93404791de1a55ef39f727f4535ebdbe42a71536 100644
+--- a/system/stack/gatt/gatt_api.cc
++++ b/system/stack/gatt/gatt_api.cc
+@@ -183,6 +183,9 @@ static void gatt_update_for_database_change() {
+  *
+  ******************************************************************************/
+ tGATT_STATUS GATTS_AddService(tGATT_IF gatt_if, btgatt_db_element_t* service, int count) {
++  if (service == nullptr || count <= 0) {
++    return GATT_ILLEGAL_PARAMETER;
++  }
+   uint16_t s_hdl = 0;
+   bool save_hdl = false;
+   tGATT_REG* p_reg = gatt_get_regcb(gatt_if);
+@@ -197,6 +200,10 @@ tGATT_STATUS GATTS_AddService(tGATT_IF gatt_if, btgatt_db_element_t* service, in
+     return GATT_INTERNAL_ERROR;
+   }
+ 
++  const uint64_t server_generation = gatt_server_next_generation();
++  if (server_generation == 0) {
++    return GATT_NO_RESOURCES;
++  }
+   uint16_t num_handles = compute_service_size(service, count);
+ 
+   if (svc_uuid == Uuid::From16Bit(UUID_SERVCLASS_GATT_SERVER)) {
+@@ -321,6 +328,7 @@ tGATT_STATUS GATTS_AddService(tGATT_IF gatt_if, btgatt_db_element_t* service, in
+ 
+   tGATT_SRV_LIST_ELEM& elem = *rit;
+   elem.gatt_if = gatt_if;
++  elem.server_generation = server_generation;
+   elem.s_hdl = list.asgn_range.s_handle;
+   elem.e_hdl = list.asgn_range.e_handle;
+   elem.p_db = &list.svc_db;
+@@ -444,8 +452,10 @@ void GATTS_StopService(uint16_t service_handle) {
+     }
+   }
+ 
++  const uint64_t server_generation = it->server_generation;
+   gatt_cb.srv_list_info->erase(it);
+   gatt_update_last_srv_info();
++  gatt_server_cancel_service(server_generation);
+ }
+ /*******************************************************************************
+  *
+@@ -463,183 +473,199 @@ void GATTS_StopService(uint16_t service_handle) {
+  *                  code.
+  *
+  ******************************************************************************/
+-tGATT_STATUS GATTS_HandleValueIndication(tCONN_ID conn_id, uint16_t attr_handle, uint16_t val_len,
+-                                         uint8_t* p_val) {
+-  tGATT_IF gatt_if = gatt_get_gatt_if(conn_id);
+-  uint8_t tcb_idx = gatt_get_tcb_idx(conn_id);
+-  tGATT_REG* p_reg = gatt_get_regcb(gatt_if);
+-  tGATT_TCB* p_tcb = gatt_get_tcb_by_idx(tcb_idx);
+-
+-  log::verbose("");
+-  if ((p_reg == NULL) || (p_tcb == NULL)) {
+-    log::error("Unknown  conn_id=0x{:x}", conn_id);
++namespace {
++tGATT_STATUS capture_server_value(tCONN_ID conn_id, uint16_t handle, uint16_t length,
++                                  const uint8_t* value, bool indication, tGATT_TCB** connection,
++                                  tGATT_SERVER_VALUE* request) {
++  tGATT_TCB* tcb = gatt_get_tcb_by_idx(gatt_get_tcb_idx(conn_id));
++  tGATT_REG* reg = gatt_get_regcb(gatt_get_gatt_if(conn_id));
++  if (tcb == nullptr || reg == nullptr || tcb->server_generation == 0 ||
++      reg->server_generation == 0 || tcb->ch_state != GATT_CH_OPEN ||
++      !GATT_HANDLE_IS_VALID(handle) || length > GATT_MAX_ATTR_LEN ||
++      (length != 0 && value == nullptr) || gatt_cb.srv_list_info == nullptr) {
+     return GATT_ILLEGAL_PARAMETER;
+   }
+-
+-  if (!GATT_HANDLE_IS_VALID(attr_handle)) {
+-    return GATT_ILLEGAL_PARAMETER;
+-  }
+-
+-  tGATT_VALUE indication;
+-  indication.conn_id = conn_id;
+-  indication.handle = attr_handle;
+-  indication.len = val_len;
+-  memcpy(indication.value, p_val, val_len);
+-  indication.auth_req = GATT_AUTH_REQ_NONE;
+-
+-  uint16_t* indicate_handle_p = NULL;
+-  uint16_t cid;
+-
+-  if (!gatt_tcb_get_cid_available_for_indication(p_tcb, p_reg->eatt_support, &indicate_handle_p,
+-                                                 &cid)) {
+-    log::verbose("Add a pending indication");
+-    gatt_add_pending_ind(p_tcb, &indication);
+-    return GATT_SUCCESS;
++  auto service = gatt_sr_find_i_rcb_by_handle(handle);
++  if (service == gatt_cb.srv_list_info->end() || service->gatt_if != reg->gatt_if ||
++      service->server_generation == 0 || service->p_db == nullptr) {
++    return GATT_NOT_FOUND;
+   }
+-
+-  tGATT_SR_MSG gatt_sr_msg;
+-  gatt_sr_msg.attr_value = indication;
+-
+-  uint16_t payload_size = gatt_tcb_get_payload_size(*p_tcb, cid);
+-  BT_HDR* p_msg = attp_build_sr_msg(*p_tcb, GATT_HANDLE_VALUE_IND, &gatt_sr_msg, payload_size);
+-  if (!p_msg) {
++  request->sequence = gatt_server_next_generation();
++  if (request->sequence == 0) {
+     return GATT_NO_RESOURCES;
+   }
+-
+-  tGATT_STATUS cmd_status = attp_send_sr_msg(*p_tcb, cid, p_msg);
+-  if (cmd_status == GATT_SUCCESS || cmd_status == GATT_CONGESTED) {
+-    *indicate_handle_p = indication.handle;
+-    gatt_start_conf_timer(p_tcb, cid);
+-  }
+-  return cmd_status;
++  request->connection_generation = tcb->server_generation;
++  request->registration_generation = reg->server_generation;
++  request->service_generation = service->server_generation;
++  request->indication = indication;
++  request->value.conn_id = conn_id;
++  request->value.handle = handle;
++  request->value.len = length;
++  request->value.auth_req = GATT_AUTH_REQ_NONE;
++  if (length != 0) {
++    memcpy(request->value.value, value, length);
++  }
++  *connection = tcb;
++  return GATT_SUCCESS;
+ }
+ 
+ #if (GATT_UPPER_TESTER_MULT_VARIABLE_LENGTH_NOTIF == TRUE)
+-static tGATT_STATUS GATTS_HandleMultipleValueNotification(
+-        tGATT_TCB* p_tcb, std::vector<tGATT_VALUE> gatt_notif_vector) {
+-  log::info("");
+-
+-  uint16_t cid = gatt_tcb_get_att_cid(*p_tcb, true /* eatt support */);
+-  uint16_t payload_size = gatt_tcb_get_payload_size(*p_tcb, cid);
+-
+-  /* TODO Handle too big packet size here. Not needed now for testing. */
+-  /* Just build the message. */
+-  BT_HDR* p_buf = (BT_HDR*)osi_malloc(sizeof(BT_HDR) + payload_size + L2CAP_MIN_OFFSET);
+-
+-  uint8_t* p = (uint8_t*)(p_buf + 1) + L2CAP_MIN_OFFSET;
+-  UINT8_TO_STREAM(p, GATT_HANDLE_MULTI_VALUE_NOTIF);
+-  p_buf->offset = L2CAP_MIN_OFFSET;
+-  p_buf->len = 1;
+-  for (auto notif : gatt_notif_vector) {
+-    log::info("Adding handle: 0x{:04x}, val len {}", notif.handle, notif.len);
+-    UINT16_TO_STREAM(p, notif.handle);
+-    p_buf->len += 2;
+-    UINT16_TO_STREAM(p, notif.len);
+-    p_buf->len += 2;
+-    ARRAY_TO_STREAM(p, notif.value, notif.len);
+-    p_buf->len += notif.len;
++static tGATT_STATUS send_tester_multiple_value(tGATT_TCB& tcb, const tGATT_SERVER_VALUE& request) {
++  static std::optional<tGATT_SERVER_VALUE> first;
++  if (!first || !gatt_server_value_is_current(tcb, *first) ||
++      first->value.conn_id != request.value.conn_id) {
++    first = request;
++    return GATT_SUCCESS;
+   }
+-
+-  log::info("Total len: {}", p_buf->len);
+-
+-  return attp_send_sr_msg(*p_tcb, cid, p_buf);
++  const tGATT_SERVER_VALUE previous = *first;
++  first.reset();
++  bool needs_mitm = false;
++  tGATT_STATUS permission = gatt_server_check_permission(tcb, previous, &needs_mitm);
++  if (permission != GATT_SUCCESS) {
++    return permission;
++  }
++  uint16_t cid = gatt_tcb_get_att_cid(tcb, true);
++  uint16_t mtu = gatt_tcb_get_payload_size(tcb, cid);
++  const size_t length = 1u + 4u + previous.value.len + 4u + request.value.len;
++  if (length > mtu) {
++    return GATT_INVALID_ATTR_LEN;
++  }
++  BT_HDR* packet = static_cast<BT_HDR*>(osi_malloc(sizeof(BT_HDR) + mtu + L2CAP_MIN_OFFSET));
++  packet->offset = L2CAP_MIN_OFFSET;
++  packet->len = static_cast<uint16_t>(length);
++  uint8_t* cursor = reinterpret_cast<uint8_t*>(packet + 1) + packet->offset;
++  UINT8_TO_STREAM(cursor, GATT_HANDLE_MULTI_VALUE_NOTIF);
++  for (const auto* item : {&previous, &request}) {
++    UINT16_TO_STREAM(cursor, item->value.handle);
++    UINT16_TO_STREAM(cursor, item->value.len);
++    ARRAY_TO_STREAM(cursor, item->value.value, item->value.len);
++  }
++  return attp_send_sr_msg(tcb, cid, packet);
+ }
+ #endif
+-/*******************************************************************************
+- *
+- * Function         GATTS_HandleValueNotification
+- *
+- * Description      This function sends a handle value notification to a client.
+- *
+- * Parameter        conn_id: connection identifier.
+- *                  attr_handle: Attribute handle of this handle value
+- *                               indication.
+- *                  val_len: Length of the indicated attribute value.
+- *                  p_val: Pointer to the indicated attribute value data.
+- *
+- * Returns          GATT_SUCCESS if successfully sent; otherwise error code.
+- *
+- ******************************************************************************/
+-tGATT_STATUS GATTS_HandleValueNotification(tCONN_ID conn_id, uint16_t attr_handle, uint16_t val_len,
+-                                           uint8_t* p_val) {
+-  tGATT_VALUE notif;
+-  tGATT_IF gatt_if = gatt_get_gatt_if(conn_id);
+-  uint8_t tcb_idx = gatt_get_tcb_idx(conn_id);
+-  tGATT_REG* p_reg = gatt_get_regcb(gatt_if);
+-  tGATT_TCB* p_tcb = gatt_get_tcb_by_idx(tcb_idx);
+-#if (GATT_UPPER_TESTER_MULT_VARIABLE_LENGTH_NOTIF == TRUE)
+-  static uint8_t cached_tcb_idx = 0xFF;
+-  static std::vector<tGATT_VALUE> gatt_notif_vector(2);
+-  tGATT_VALUE* p_gatt_notif;
+-#endif
+-
+-  log::verbose("");
+ 
+-  if ((p_reg == NULL) || (p_tcb == NULL)) {
+-    log::error("Unknown  conn_id: {}", conn_id);
+-    return GATT_ILLEGAL_PARAMETER;
++tGATT_STATUS send_server_value(tCONN_ID conn_id, uint16_t handle, uint16_t length,
++                               const uint8_t* value, bool indication) {
++  tGATT_TCB* tcb = nullptr;
++  tGATT_SERVER_VALUE request;
++  tGATT_STATUS status =
++          capture_server_value(conn_id, handle, length, value, indication, &tcb, &request);
++  if (status != GATT_SUCCESS) {
++    return status;
++  }
++  tGATT_REG* reg = gatt_get_regcb(gatt_get_gatt_if(conn_id));
++  const bool status_callback = reg->app_cb.p_server_send_cb != nullptr;
++  status = gatt_server_send_value(*tcb, request, true);
++  if (!status_callback) {
++    // Preserve the old bearer-queue acceptance result for native profiles.
++    if (status == GATT_PENDING &&
++        std::any_of(tcb->pending_ind_q.begin(), tcb->pending_ind_q.end(),
++                    [&](const auto& pending) { return pending.sequence == request.sequence; })) {
++      return GATT_SUCCESS;
++    }
++    return status;
+   }
+-
+-  if (!GATT_HANDLE_IS_VALID(attr_handle)) {
+-    return GATT_ILLEGAL_PARAMETER;
++  if (status != GATT_PENDING &&
++      (!indication || (status != GATT_SUCCESS && status != GATT_CONGESTED))) {
++    gatt_server_complete(*tcb, request, status == GATT_CONGESTED ? GATT_SUCCESS : status);
+   }
++  // For clients that register the status callback, it exclusively owns the
++  // result, including immediate ATT outcomes. This prevents duplicate callbacks
++  // if teardown occurs while dispatching to the lower layer.
++  return GATT_PENDING;
++}
++}  // namespace
+ 
++tGATT_STATUS gatt_server_send_value(tGATT_TCB& tcb, tGATT_SERVER_VALUE request,
++                                    bool allow_security_wait, bool from_bearer_queue) {
++  if (!gatt_server_value_is_current(tcb, request)) {
++    return GATT_NOT_FOUND;
++  }
++  bool needs_mitm = false;
++  tGATT_STATUS status = gatt_server_check_permission(tcb, request, &needs_mitm);
++  if (status != GATT_SUCCESS) {
++    return allow_security_wait ? gatt_server_require_security(tcb, request) : status;
++  }
+ #if (GATT_UPPER_TESTER_MULT_VARIABLE_LENGTH_NOTIF == TRUE)
+-  /* Upper tester for Multiple Value length notifications */
+-  if (stack_config_get_interface()->get_pts_force_eatt_for_notifications() &&
+-      gatt_sr_is_cl_multi_variable_len_notif_supported(*p_tcb)) {
+-    if (cached_tcb_idx == 0xFF) {
+-      log::info("Storing first notification");
+-      p_gatt_notif = &gatt_notif_vector[0];
+-
+-      p_gatt_notif->handle = attr_handle;
+-      p_gatt_notif->len = val_len;
+-      std::copy(p_val, p_val + val_len, p_gatt_notif->value);
+-
+-      notif.auth_req = GATT_AUTH_REQ_NONE;
+-
+-      cached_tcb_idx = tcb_idx;
+-      return GATT_SUCCESS;
++  if (!request.indication && stack_config_get_interface()->get_pts_force_eatt_for_notifications() &&
++      gatt_sr_is_cl_multi_variable_len_notif_supported(tcb)) {
++    return send_tester_multiple_value(tcb, request);
++  }
++#endif
++  tGATT_REG* reg = gatt_get_regcb(gatt_get_gatt_if(request.value.conn_id));
++  uint16_t* indicate_handle = nullptr;
++  uint16_t cid = 0;
++  if (request.indication) {
++    if ((!from_bearer_queue && !tcb.pending_ind_q.empty()) ||
++        !gatt_tcb_get_cid_available_for_indication(&tcb, reg->eatt_support, &indicate_handle,
++                                                   &cid)) {
++      gatt_add_pending_ind(&tcb, request);
++      return GATT_PENDING;
+     }
+-
+-    if (cached_tcb_idx == tcb_idx) {
+-      log::info("Storing second notification");
+-      cached_tcb_idx = 0xFF;
+-      p_gatt_notif = &gatt_notif_vector[1];
+-
+-      p_gatt_notif->handle = attr_handle;
+-      p_gatt_notif->len = val_len;
+-      std::copy(p_val, p_val + val_len, p_gatt_notif->value);
+-
+-      notif.auth_req = GATT_AUTH_REQ_NONE;
+-
+-      return GATTS_HandleMultipleValueNotification(p_tcb, gatt_notif_vector);
++  } else {
++    if (tcb.server_notification) {
++      return GATT_BUSY;
+     }
+-
+-    log::error("PTS Mode: Invalid tcb_idx: {}, cached_tcb_idx: {}", tcb_idx, cached_tcb_idx);
++    cid = gatt_tcb_get_att_cid(tcb, reg->eatt_support);
+   }
+-#endif
+-
+-  memset(&notif, 0, sizeof(notif));
+-  notif.handle = attr_handle;
+-  notif.len = val_len;
+-  memcpy(notif.value, p_val, val_len);
+-  notif.auth_req = GATT_AUTH_REQ_NONE;
+-
+-  tGATT_STATUS cmd_sent;
+-  tGATT_SR_MSG gatt_sr_msg;
+-  gatt_sr_msg.attr_value = notif;
+-
+-  uint16_t cid = gatt_tcb_get_att_cid(*p_tcb, p_reg->eatt_support);
+-  uint16_t payload_size = gatt_tcb_get_payload_size(*p_tcb, cid);
+-  BT_HDR* p_buf = attp_build_sr_msg(*p_tcb, GATT_HANDLE_VALUE_NOTIF, &gatt_sr_msg, payload_size);
+-
+-  if (p_buf != NULL) {
+-    cmd_sent = attp_send_sr_msg(*p_tcb, cid, p_buf);
++  if (request.indication && tcb.server_indications.contains(cid)) {
++    return GATT_BUSY;
++  }
++  tGATT_SR_MSG message;
++  message.attr_value = request.value;
++  BT_HDR* packet = attp_build_sr_msg(
++          tcb, request.indication ? GATT_HANDLE_VALUE_IND : GATT_HANDLE_VALUE_NOTIF, &message,
++          gatt_tcb_get_payload_size(tcb, cid));
++  if (packet == nullptr) {
++    return GATT_NO_RESOURCES;
++  }
++  if (request.indication) {
++    *indicate_handle = request.value.handle;
++    tcb.server_indications[cid] = request;
+   } else {
+-    cmd_sent = GATT_NO_RESOURCES;
++    tcb.server_notification = request;
+   }
+-  return cmd_sent;
++  status = attp_send_sr_msg(tcb, cid, packet);
++  if (!tcb.in_use || tcb.server_generation != request.connection_generation) {
++    return GATT_PENDING;
++  }
++  if (request.indication) {
++    auto ticket = tcb.server_indications.find(cid);
++    if (ticket == tcb.server_indications.end() || ticket->second.sequence != request.sequence) {
++      return GATT_PENDING;
++    }
++    const bool canceled = ticket->second.canceled;
++    if (status == GATT_SUCCESS || status == GATT_CONGESTED) {
++      gatt_start_conf_timer(&tcb, cid);
++    } else {
++      tcb.server_indications.erase(ticket);
++      uint16_t retired_handle = 0;
++      gatt_tcb_find_indicate_handle(tcb, cid, &retired_handle);
++    }
++    if (canceled) {
++      return GATT_PENDING;
++    }
++  } else {
++    if (!tcb.server_notification || tcb.server_notification->sequence != request.sequence) {
++      return GATT_PENDING;
++    }
++    const bool canceled = tcb.server_notification->canceled;
++    tcb.server_notification.reset();
++    if (canceled) {
++      return GATT_PENDING;
++    }
++  }
++  return status;
++}
++
++tGATT_STATUS GATTS_HandleValueIndication(tCONN_ID conn_id, uint16_t handle, uint16_t length,
++                                         uint8_t* value) {
++  return send_server_value(conn_id, handle, length, value, true);
++}
++
++tGATT_STATUS GATTS_HandleValueNotification(tCONN_ID conn_id, uint16_t handle, uint16_t length,
++                                           uint8_t* value) {
++  return send_server_value(conn_id, handle, length, value, false);
+ }
+ 
+ /*******************************************************************************
+@@ -1388,7 +1414,7 @@ bool GATT_BR_Connect(tGATT_IF gatt_if, const RawAddress& bd_addr) {
+                                                                               BTM_SEC_NONE);
+   if (p_tcb->att_lcid == 0) {
+     log::error("gatt_connect failed");
+-    fixed_queue_free(p_tcb->pending_ind_q, NULL);
++    gatt_server_cleanup(*p_tcb, false);
+     alarm_free(p_tcb->conf_timer);
+     alarm_free(p_tcb->ind_ack_timer);
+     *p_tcb = tGATT_TCB();
+diff --git a/system/stack/gatt/gatt_db.cc b/system/stack/gatt/gatt_db.cc
+index 50b1b4591b933558403dd9bd0dea3e21da560fc4..f3b2687e5fe6b72d2379217b9d5eecc75e8d70ab 100644
+--- a/system/stack/gatt/gatt_db.cc
++++ b/system/stack/gatt/gatt_db.cc
+@@ -542,6 +542,48 @@ tGATT_STATUS gatts_read_attr_perm_check(tGATT_SVC_DB* p_db, bool is_long, uint16
+  * Returns          Status of the operation.
+  *
+  ******************************************************************************/
++tGATT_STATUS gatts_notify_attr_perm_check(tGATT_SVC_DB* p_db, uint16_t handle,
++                                          tGATT_SEC_FLAG sec_flag, uint8_t key_size,
++                                          bool* needs_mitm) {
++  *needs_mitm = false;
++  tGATT_ATTR* attr = find_attr_by_handle(p_db, handle);
++  if (attr == nullptr) {
++    return GATT_NOT_FOUND;
++  }
++  const tGATT_PERM perm = attr->permission;
++  *needs_mitm = (perm & GATT_READ_MITM_REQUIRED) != 0;
++  uint8_t minimum = (perm & GATT_ENCRYPT_KEY_SIZE_MASK) >> 12;
++  if (minimum != 0) {
++    minimum += 6;
++  }
++
++  // Notifications need not be readable. Apply the same link-security
++  // requirements as reads without requiring a READ property/permission.
++  if ((perm & GATT_READ_AUTH_REQUIRED) && !sec_flag.is_link_key_known && !sec_flag.is_encrypted) {
++    return GATT_INSUF_AUTHENTICATION;
++  }
++  if (*needs_mitm && !sec_flag.is_link_key_authed) {
++    return GATT_INSUF_AUTHENTICATION;
++  }
++  if ((perm & GATT_READ_ENCRYPTED_REQUIRED) && !sec_flag.is_encrypted) {
++    return GATT_INSUF_ENCRYPTION;
++  }
++  if ((perm & GATT_READ_ENCRYPTED_REQUIRED) && sec_flag.is_encrypted &&
++      (key_size == 0 || key_size < minimum)) {
++    return GATT_INSUF_KEY_SIZE;
++  }
++  if ((perm & GATT_PERM_READ_IF_ENCRYPTED_OR_DISCOVERABLE) &&
++      !sec_flag.can_read_discoverable_characteristics) {
++    if (!sec_flag.is_link_key_known || !sec_flag.is_encrypted) {
++      return GATT_INSUF_AUTHENTICATION;
++    }
++    if (key_size == 0 || key_size < minimum) {
++      return GATT_INSUF_KEY_SIZE;
++    }
++  }
++  return GATT_SUCCESS;
++}
++
+ tGATT_STATUS gatts_write_attr_perm_check(tGATT_SVC_DB* p_db, uint8_t op_code, uint16_t handle,
+                                          uint16_t offset, uint8_t* p_data, uint16_t len,
+                                          tGATT_SEC_FLAG sec_flag, uint8_t key_size) {
+diff --git a/system/stack/gatt/gatt_int.h b/system/stack/gatt/gatt_int.h
+index 1ee1b498d6d7a71493f235952418f8cbcd9a13c8..dcc50c9cc524d143f692f14bfa77ba425b197b03 100644
+--- a/system/stack/gatt/gatt_int.h
++++ b/system/stack/gatt/gatt_int.h
+@@ -26,7 +26,9 @@
+ #include <bluetooth/types/uuid.h>
+ 
+ #include <cstdint>
++#include <list>
+ #include <map>
++#include <optional>
+ #include <unordered_set>
+ #include <vector>
+ 
+@@ -196,6 +198,7 @@ typedef struct {
+   bool in_use{false};
+   uint8_t listening{0}; /* if adv for all has been enabled */
+   bool eatt_support{false};
++  uint64_t server_generation{0};
+   std::string name;
+   std::map<RawAddress, uint16_t> mtu_prefs;
+   std::map<RawAddress, bool> auto_mtu_enabled;
+@@ -291,8 +294,23 @@ typedef struct {
+   uint16_t e_hdl;           /* service ending handle */
+   tGATT_IF gatt_if;         /* this service is belong to which application */
+   bool is_primary;
++  uint64_t server_generation{0};
+ } tGATT_SRV_LIST_ELEM;
+ 
++/* Owned copies survive encryption/bearer waits without referring to an app's
++ * buffer. Generations prevent handle, registration and connection slot reuse. */
++struct tGATT_SERVER_VALUE {
++  tGATT_VALUE value{};
++  uint64_t sequence{0};
++  uint64_t connection_generation{0};
++  uint64_t registration_generation{0};
++  uint64_t service_generation{0};
++  uintptr_t security_request{0};
++  tGATT_STATUS security_error{GATT_INSUF_ENCRYPTION};
++  bool indication{false};
++  bool canceled{false};
++};
++
+ typedef struct {
+   std::deque<tGATT_CLCB*> pending_enc_clcb; /* pending encryption channel q */
+   tGATT_SEC_ACTION sec_act;
+@@ -314,7 +332,12 @@ typedef struct {
+   /* server response data */
+   tGATT_SR_CMD sr_cmd;
+   uint16_t indicate_handle;
+-  fixed_queue_t* pending_ind_q;
++  std::list<tGATT_SERVER_VALUE> pending_ind_q;
++  std::list<tGATT_SERVER_VALUE> pending_server_security_q;
++  std::map<uint16_t, tGATT_SERVER_VALUE> server_indications;
++  std::optional<tGATT_SERVER_VALUE> server_notification;
++  uint64_t server_generation{0};
++  uintptr_t server_security_request{0};
+ 
+   alarm_t* conf_timer; /* peer confirm to indication timer */
+ 
+@@ -668,7 +691,22 @@ bool gatt_find_the_connected_bda(uint8_t start_idx, RawAddress& bda, uint8_t* p_
+                                  tBT_TRANSPORT* p_transport);
+ void gatt_set_srv_chg(uint16_t start_handle);
+ void gatt_delete_dev_from_srv_chg_clt_list(const RawAddress& bd_addr);
+-void gatt_add_pending_ind(tGATT_TCB* p_tcb, tGATT_VALUE* p_ind);
++uint64_t gatt_server_next_generation();
++bool gatt_server_value_is_current(const tGATT_TCB& tcb, const tGATT_SERVER_VALUE& request,
++                                  bool check_service = true);
++tGATT_STATUS gatt_server_check_permission(const tGATT_TCB& tcb, const tGATT_SERVER_VALUE& request,
++                                          bool* needs_mitm);
++tGATT_STATUS gatt_server_require_security(tGATT_TCB& tcb, tGATT_SERVER_VALUE request);
++tGATT_STATUS gatt_server_send_value(tGATT_TCB& tcb, tGATT_SERVER_VALUE request,
++                                    bool allow_security_wait, bool from_bearer_queue = false);
++void gatt_server_complete(tGATT_TCB& tcb, const tGATT_SERVER_VALUE& request, tGATT_STATUS status,
++                          uint32_t transaction_id = 0);
++void gatt_server_cancel_service(uint64_t service_generation);
++void gatt_server_cancel_registration(tGATT_IF gatt_if, uint64_t registration_generation);
++void gatt_server_cleanup(tGATT_TCB& tcb, bool notify);
++void gatt_server_cancel_bearer(tGATT_TCB& tcb, uint16_t cid);
++void gatt_server_drain_indications(tGATT_TCB& tcb);
++void gatt_add_pending_ind(tGATT_TCB* p_tcb, const tGATT_SERVER_VALUE& request);
+ void gatt_free_srvc_db_buffer_app_id(const bluetooth::Uuid& app_id);
+ bool gatt_cl_send_next_cmd_inq(tGATT_TCB& tcb);
+ tCONN_ID gatt_create_conn_id(tTCB_IDX tcb_idx, tGATT_IF gatt_if);
+@@ -800,6 +838,9 @@ tGATT_STATUS gatts_write_attr_perm_check(tGATT_SVC_DB* p_db, uint8_t op_code, ui
+                                          tGATT_SEC_FLAG sec_flag, uint8_t key_size);
+ tGATT_STATUS gatts_read_attr_perm_check(tGATT_SVC_DB* p_db, bool is_long, uint16_t handle,
+                                         tGATT_SEC_FLAG sec_flag, uint8_t key_size);
++tGATT_STATUS gatts_notify_attr_perm_check(tGATT_SVC_DB* p_db, uint16_t handle,
++                                          tGATT_SEC_FLAG sec_flag, uint8_t key_size,
++                                          bool* needs_mitm);
+ bluetooth::Uuid* gatts_get_service_uuid(tGATT_SVC_DB* p_db);
+ void gatts_proc_srv_chg_ind_ack(tGATT_TCB tcb);
+ 
+diff --git a/system/stack/gatt/gatt_main.cc b/system/stack/gatt/gatt_main.cc
+index c06547b9106017d0f2fc094cd8ec82c3297c69d2..2fb75af24ee97caa83a501b098fc39c2579e0bed 100644
+--- a/system/stack/gatt/gatt_main.cc
++++ b/system/stack/gatt/gatt_main.cc
+@@ -127,8 +127,7 @@ void gatt_free(void) {
+   for (i = 0; i < GATT_MAX_PHY_CHANNEL; i++) {
+     gatt_cb.tcb[i].pending_enc_clcb = std::deque<tGATT_CLCB*>();
+ 
+-    fixed_queue_free(gatt_cb.tcb[i].pending_ind_q, NULL);
+-    gatt_cb.tcb[i].pending_ind_q = NULL;
++    gatt_server_cleanup(gatt_cb.tcb[i], false);
+ 
+     alarm_free(gatt_cb.tcb[i].conf_timer);
+     gatt_cb.tcb[i].conf_timer = NULL;
+@@ -455,16 +454,15 @@ void gatt_notify_subrate_change(uint16_t handle, uint16_t subrate_factor, uint16
+ 
+   if (com_android_bluetooth_flags_le_subrate_manager()) {
+     if (gatt_handle_subrate_cback_status(p_device->ble.pseudo_addr, subrate_factor, latency,
+-                                    cont_num, timeout, status)) {
+-      tGATT_SUBRATE_MODE mode
+-              = gatt_cb.subrate_info[p_device->ble.pseudo_addr].current_config.mode;
++                                         cont_num, timeout, status)) {
++      tGATT_SUBRATE_MODE mode = gatt_cb.subrate_info[p_device->ble.pseudo_addr].current_config.mode;
+       log::verbose("Subrate event callback mode: {} status: {}", mode, status);
+       for (auto& [i, p_reg] : gatt_cb.cl_rcb_map) {
+         if (p_reg->in_use && p_reg->app_cb.p_subrate_chg_cb) {
+           tCONN_ID conn_id = gatt_create_conn_id(p_tcb->tcb_idx, p_reg->gatt_if);
+-          (*p_reg->app_cb.p_subrate_chg_cb)(p_reg->gatt_if, conn_id, subrate_factor,
+-                                            latency, cont_num, timeout,
+-                                            mode, static_cast<tGATT_STATUS>(status));
++          (*p_reg->app_cb.p_subrate_chg_cb)(p_reg->gatt_if, conn_id, subrate_factor, latency,
++                                            cont_num, timeout, mode,
++                                            static_cast<tGATT_STATUS>(status));
+         }
+       }
+     }
+@@ -472,9 +470,9 @@ void gatt_notify_subrate_change(uint16_t handle, uint16_t subrate_factor, uint16
+     for (auto& [i, p_reg] : gatt_cb.cl_rcb_map) {
+       if (p_reg->in_use && p_reg->app_cb.p_subrate_chg_cb) {
+         tCONN_ID conn_id = gatt_create_conn_id(p_tcb->tcb_idx, p_reg->gatt_if);
+-        (*p_reg->app_cb.p_subrate_chg_cb)(p_reg->gatt_if, conn_id, subrate_factor,
+-                                          latency, cont_num, timeout,
+-                                          GATT_SUBRATE_MODE_OFF, static_cast<tGATT_STATUS>(status));
++        (*p_reg->app_cb.p_subrate_chg_cb)(p_reg->gatt_if, conn_id, subrate_factor, latency,
++                                          cont_num, timeout, GATT_SUBRATE_MODE_OFF,
++                                          static_cast<tGATT_STATUS>(status));
+       }
+     }
+   }
+diff --git a/system/stack/gatt/gatt_sr.cc b/system/stack/gatt/gatt_sr.cc
+index 5e060e935046a72919d73734bea003a2876d3208..15f9d49ec13123071cf0a7ee0676e91dfb235152 100644
+--- a/system/stack/gatt/gatt_sr.cc
++++ b/system/stack/gatt/gatt_sr.cc
+@@ -1291,88 +1291,41 @@ void gatts_proc_srv_chg_ind_ack(tGATT_TCB tcb) {
+  * Returns          void
+  *
+  ******************************************************************************/
+-static void gatts_chk_pending_ind(tGATT_TCB& tcb) {
+-  log::verbose("");
+-
+-  tGATT_VALUE* p_buf = (tGATT_VALUE*)fixed_queue_try_peek_first(tcb.pending_ind_q);
+-  if (p_buf != NULL) {
+-    if (GATTS_HandleValueIndication(p_buf->conn_id, p_buf->handle, p_buf->len, p_buf->value) !=
+-        GATT_SUCCESS) {
+-      log::warn("Unable to send GATT server handle value conn_id:{}", p_buf->conn_id);
+-    }
+-    osi_free(fixed_queue_try_remove_from_queue(tcb.pending_ind_q, p_buf));
+-  }
+-}
+-
+-/*******************************************************************************
+- *
+- * Function         gatts_proc_ind_ack
+- *
+- * Description      This function processes the Indication ack
+- *
+- * Returns          true continue to process the indication ack by the
+- *                  application if the ACK is not a Service Changed Indication
+- *
+- ******************************************************************************/
+ static bool gatts_proc_ind_ack(tGATT_TCB& tcb, uint16_t ack_handle) {
+-  bool continue_processing = true;
+-
+-  log::verbose("ack handle={}", ack_handle);
+-
+-  if (ack_handle == gatt_cb.handle_of_h_r) {
+-    gatts_proc_srv_chg_ind_ack(tcb);
+-    /* there is no need to inform the application since srv chg is handled
+-     * internally by GATT */
+-    continue_processing = false;
+-
+-    // After receiving ack of svc_chg_ind, reset client status
+-    gatt_sr_update_cl_status(tcb, /* chg_aware= */ true);
++  if (ack_handle != gatt_cb.handle_of_h_r) {
++    return true;
+   }
+-
+-  gatts_chk_pending_ind(tcb);
+-  return continue_processing;
++  gatts_proc_srv_chg_ind_ack(tcb);
++  gatt_sr_update_cl_status(tcb, /* chg_aware= */ true);
++  return false;
+ }
+ 
+-/*******************************************************************************
+- *
+- * Function         gatts_process_value_conf
+- *
+- * Description      This function is called to process the handle value
+- *                  confirmation.
+- *
+- * Returns          void
+- *
+- ******************************************************************************/
+ static void gatts_process_value_conf(tGATT_TCB& tcb, uint16_t cid, uint8_t op_code) {
+-  uint16_t handle;
+-
+-  if (!gatt_tcb_find_indicate_handle(tcb, cid, &handle)) {
++  uint16_t handle = 0;
++  if (!gatt_tcb_find_indicate_handle(tcb, cid, &handle) || !GATT_HANDLE_IS_VALID(handle)) {
+     log::error("unexpected handle value confirmation");
+     return;
+   }
+-
+   gatt_stop_conf_timer(tcb, cid);
+-
+-  if (!gatts_proc_ind_ack(tcb, handle)) {
+-    return;
+-  }
+-
+-  auto srv_list_info = gatt_cb.srv_list_info;
+-  if (srv_list_info == nullptr) {
+-    return;
+-  }
+-
+-  for (auto& el : *srv_list_info) {
+-    if (el.s_hdl <= handle && el.e_hdl >= handle) {
+-      uint32_t trans_id = gatt_sr_enqueue_cmd(tcb, cid, op_code, handle);
+-      tCONN_ID conn_id = gatt_create_conn_id(tcb.tcb_idx, el.gatt_if);
+-      tGATT_REG* p_reg = gatt_get_regcb(el.gatt_if);
+-      if (!p_reg || !p_reg->app_cb.p_req_cb) {
+-        log::warn("Call back not found for application conn_id={}", conn_id);
+-      } else {
+-        p_reg->app_cb.p_req_cb->conf_cb(conn_id, trans_id, tcb.peer_bda);
++  const uint64_t connection_generation = tcb.server_generation;
++  auto it = tcb.server_indications.find(cid);
++  if (it != tcb.server_indications.end()) {
++    const tGATT_SERVER_VALUE request = it->second;
++    tcb.server_indications.erase(it);
++    if (!request.canceled && request.value.handle == handle &&
++        gatt_server_value_is_current(tcb, request)) {
++      if (gatts_proc_ind_ack(tcb, handle)) {
++        const uint32_t trans_id = gatt_sr_enqueue_cmd(tcb, cid, op_code, handle);
++        gatt_server_complete(tcb, request, GATT_SUCCESS, trans_id);
+       }
+     }
++  } else {
++    // An unowned confirmation cannot identify an application by a handle that
++    // might have been stopped and reused. No fabricated completion is sent.
++    log::warn("No owned indication for confirmation cid:0x{:04x}", cid);
++  }
++  if (tcb.in_use && tcb.server_generation == connection_generation) {
++    gatt_server_drain_indications(tcb);
+   }
+ }
+ 
+diff --git a/system/stack/gatt/gatt_utils.cc b/system/stack/gatt/gatt_utils.cc
+index 4c11695dfc68a6261e05377719d6483bad5acf9b..285fe5aa9ded408fdbc91635bf777e9632b69388 100644
+--- a/system/stack/gatt/gatt_utils.cc
++++ b/system/stack/gatt/gatt_utils.cc
+@@ -30,6 +30,8 @@
+ 
+ #include <cstdint>
+ #include <deque>
++#include <limits>
++#include <utility>
+ 
+ #include "btif/include/btif_debug_conn.h"
+ #include "hardware/bt_gatt_types.h"
+@@ -37,6 +39,7 @@
+ #include "main/shim/dumpsys.h"
+ #include "osi/include/allocator.h"
+ #include "osi/include/properties.h"
++#include "stack/btm/btm_dev.h"
+ #include "stack/btm/btm_sec.h"
+ #include "stack/btm/btm_sec_utils.h"
+ #include "stack/connection_manager/connection_manager.h"
+@@ -124,17 +127,7 @@ static uint16_t gatt_get_max_phy_channel() {
+  ******************************************************************************/
+ static void gatt_free_pending_ind(tGATT_TCB* p_tcb) {
+   log::verbose("");
+-
+-  if (p_tcb->pending_ind_q == NULL) {
+-    return;
+-  }
+-
+-  /* release all queued indications */
+-  while (!fixed_queue_is_empty(p_tcb->pending_ind_q)) {
+-    osi_free(fixed_queue_try_dequeue(p_tcb->pending_ind_q));
+-  }
+-  fixed_queue_free(p_tcb->pending_ind_q, NULL);
+-  p_tcb->pending_ind_q = NULL;
++  gatt_server_cleanup(*p_tcb, false);
+ }
+ 
+ /*******************************************************************************
+@@ -196,12 +189,291 @@ void gatt_set_srv_chg(uint16_t start_handle) {
+ }
+ 
+ /** Add a pending indication */
+-void gatt_add_pending_ind(tGATT_TCB* p_tcb, tGATT_VALUE* p_ind) {
++void gatt_add_pending_ind(tGATT_TCB* p_tcb, const tGATT_SERVER_VALUE& request) {
+   log::verbose("enqueue a pending indication");
++  p_tcb->pending_ind_q.push_back(request);
++}
++
++namespace {
++// GATT entry points and BTM completions run on the native main thread. These
++// counters deliberately survive gatt_free/init: already-posted callbacks may
++// outlive a stack restart. An exhausted id is rejected, never reused.
++uint64_t server_generation = 0;
++uintptr_t server_security_request = 0;
++
++void server_security_complete(RawAddress address, tBT_TRANSPORT transport, void* reference,
++                              tBTM_STATUS result);
++
++void retire_server_security_request(tGATT_TCB& tcb) {
++  uintptr_t id = std::exchange(tcb.server_security_request, 0);
++  if (id != 0) {
++    btm_sec_cancel_server_encrypt_request(tcb.transport, server_security_complete,
++                                          reinterpret_cast<void*>(id));
++  }
++}
++
++void retire_empty_server_security_request(tGATT_TCB& tcb) {
++  if (tcb.pending_server_security_q.empty()) {
++    retire_server_security_request(tcb);
++  }
++}
++
++void server_security_complete(RawAddress /* address */, tBT_TRANSPORT transport, void* reference,
++                              tBTM_STATUS result) {
++  const uintptr_t id = reinterpret_cast<uintptr_t>(reference);
++  if (id == 0) {
++    return;
++  }
++  for (tGATT_TCB& tcb : gatt_cb.tcb) {
++    // The unique token binds the connection even if BTM consolidated an RPA
++    // and reports a different alias. Permissions are rechecked on this TCB.
++    if (!tcb.in_use || tcb.server_security_request != id || tcb.transport != transport) {
++      continue;
++    }
++    const uint64_t generation = tcb.server_generation;
++    retire_server_security_request(tcb);
++    // Pop each item before sending/completing it. Teardown can still see and
++    // retire the other items if an application callback re-enters the stack.
++    while (tcb.in_use && tcb.server_generation == generation) {
++      auto item = std::find_if(tcb.pending_server_security_q.begin(),
++                               tcb.pending_server_security_q.end(),
++                               [id](const auto& value) { return value.security_request == id; });
++      if (item == tcb.pending_server_security_q.end()) {
++        break;
++      }
++      tGATT_SERVER_VALUE request = *item;
++      tcb.pending_server_security_q.erase(item);
++      tGATT_STATUS status = request.security_error;
++      if (result == tBTM_STATUS::BTM_SUCCESS) {
++        // A successful BTM result is not itself permission to send. Recheck
++        // the actual link and attribute without starting an endless retry.
++        status = gatt_server_send_value(tcb, request, false);
++      }
++      const bool accepted = status == GATT_SUCCESS || status == GATT_CONGESTED;
++      if (status != GATT_PENDING && (!request.indication || !accepted)) {
++        gatt_server_complete(tcb, request, accepted ? GATT_SUCCESS : status);
++      }
++    }
++    return;
++  }
++  // Canceled or previous-connection callback: it owns no current operation.
++}
++
++template <typename Predicate>
++void cancel_server_values(tGATT_TCB& tcb, Predicate matches, bool notify) {
++  std::list<tGATT_SERVER_VALUE> retired;
++  for (auto* queue : {&tcb.pending_ind_q, &tcb.pending_server_security_q}) {
++    for (auto it = queue->begin(); it != queue->end();) {
++      if (!matches(*it)) {
++        ++it;
++        continue;
++      }
++      auto remove = it++;
++      retired.splice(retired.end(), *queue, remove);
++    }
++  }
++  for (auto& [cid, request] : tcb.server_indications) {
++    if (!request.canceled && matches(request)) {
++      retired.push_back(request);
++      // Keep the occupied ATT bearer until its real ACK/teardown. The late
++      // ACK must not be attributed to a reused service handle.
++      request.canceled = true;
++    }
++  }
++  if (tcb.server_notification && !tcb.server_notification->canceled &&
++      matches(*tcb.server_notification)) {
++    retired.push_back(*tcb.server_notification);
++    tcb.server_notification->canceled = true;
++  }
++  retire_empty_server_security_request(tcb);
++  if (notify) {
++    for (const auto& request : retired) {
++      gatt_server_complete(tcb, request, GATT_ERROR);
++    }
++  }
++}
++}  // namespace
+ 
+-  tGATT_VALUE* p_buf = (tGATT_VALUE*)osi_malloc(sizeof(tGATT_VALUE));
+-  memcpy(p_buf, p_ind, sizeof(tGATT_VALUE));
+-  fixed_queue_enqueue(p_tcb->pending_ind_q, p_buf);
++uint64_t gatt_server_next_generation() {
++  if (server_generation == std::numeric_limits<uint64_t>::max()) {
++    return 0;
++  }
++  return ++server_generation;
++}
++
++bool gatt_server_value_is_current(const tGATT_TCB& tcb, const tGATT_SERVER_VALUE& request,
++                                  bool check_service) {
++  if (!tcb.in_use || tcb.server_generation == 0 ||
++      tcb.server_generation != request.connection_generation) {
++    return false;
++  }
++  tGATT_REG* reg = gatt_get_regcb(gatt_get_gatt_if(request.value.conn_id));
++  if (reg == nullptr || reg->server_generation == 0 ||
++      reg->server_generation != request.registration_generation) {
++    return false;
++  }
++  if (!check_service) {
++    return true;
++  }
++  if (gatt_cb.srv_list_info == nullptr) {
++    return false;
++  }
++  auto service = gatt_sr_find_i_rcb_by_handle(request.value.handle);
++  return request.service_generation != 0 && service != gatt_cb.srv_list_info->end() &&
++         service->p_db != nullptr && service->gatt_if == reg->gatt_if &&
++         service->server_generation == request.service_generation;
++}
++
++tGATT_STATUS gatt_server_check_permission(const tGATT_TCB& tcb, const tGATT_SERVER_VALUE& request,
++                                          bool* needs_mitm) {
++  *needs_mitm = false;
++  if (!gatt_server_value_is_current(tcb, request) || tcb.ch_state != GATT_CH_OPEN) {
++    return GATT_NOT_FOUND;
++  }
++  auto service = gatt_sr_find_i_rcb_by_handle(request.value.handle);
++  tGATT_SEC_FLAG flags{};
++  uint8_t key_size = 0;
++  gatt_sr_get_sec_info(tcb.peer_bda, tcb.transport, &flags, &key_size);
++  if (tcb.transport == BT_TRANSPORT_BR_EDR) {
++    const BtmDevice* device = btm_get_dev(tcb.peer_bda);
++    key_size = device != nullptr && device->hci_handle != HCI_INVALID_HANDLE && flags.is_encrypted
++                       ? device->sec_rec.get_encryption_key_size()
++                       : 0;
++  }
++  return gatts_notify_attr_perm_check(service->p_db, request.value.handle, flags, key_size,
++                                      needs_mitm);
++}
++
++tGATT_STATUS gatt_server_require_security(tGATT_TCB& tcb, tGATT_SERVER_VALUE request) {
++  bool needs_mitm = false;
++  tGATT_STATUS status = gatt_server_check_permission(tcb, request, &needs_mitm);
++  if (status != GATT_INSUF_AUTHENTICATION && status != GATT_INSUF_ENCRYPTION) {
++    return status;
++  }
++  request.security_error = status;
++  // Older native profiles have no status-bearing deferred-send callback. Their
++  // established contract is an immediate error until the link is secured.
++  tGATT_REG* reg = gatt_get_regcb(gatt_get_gatt_if(request.value.conn_id));
++  if (reg == nullptr || reg->app_cb.p_server_send_cb == nullptr) {
++    return status;
++  }
++  if (tcb.server_security_request != 0) {
++    request.security_request = tcb.server_security_request;
++    tcb.pending_server_security_q.push_back(request);
++    return GATT_PENDING;
++  }
++  if (server_security_request == std::numeric_limits<uintptr_t>::max()) {
++    return GATT_NO_RESOURCES;
++  }
++  const uintptr_t id = ++server_security_request;
++  request.security_request = id;
++  tcb.server_security_request = id;
++  tcb.pending_server_security_q.push_back(request);
++  const RawAddress peer = tcb.peer_bda;
++  const tBT_TRANSPORT transport = tcb.transport;
++  const tBTM_BLE_SEC_ACT action = needs_mitm ? BTM_BLE_SEC_ENCRYPT_MITM : BTM_BLE_SEC_ENCRYPT;
++  tBTM_STATUS result = btm_set_server_encryption(peer, transport, server_security_complete,
++                                                 reinterpret_cast<void*>(id), action);
++  if (result == tBTM_STATUS::BTM_SUCCESS || result == tBTM_STATUS::BTM_CMD_STARTED) {
++    return GATT_PENDING;
++  }
++  if (tcb.server_security_request != id) {
++    // A synchronous teardown/completion already retired this accepted item.
++    return GATT_PENDING;
++  }
++  retire_server_security_request(tcb);
++  // The initiating call owns its immediate error. Only other already accepted
++  // requests need an asynchronous failure completion.
++  std::list<tGATT_SERVER_VALUE> retired;
++  for (auto it = tcb.pending_server_security_q.begin();
++       it != tcb.pending_server_security_q.end();) {
++    if (it->security_request != id) {
++      ++it;
++      continue;
++    }
++    auto remove = it++;
++    retired.splice(retired.end(), tcb.pending_server_security_q, remove);
++  }
++  for (const auto& value : retired) {
++    if (value.sequence != request.sequence) {
++      gatt_server_complete(tcb, value, value.security_error);
++    }
++  }
++  return status;
++}
++
++void gatt_server_complete(tGATT_TCB& tcb, const tGATT_SERVER_VALUE& request, tGATT_STATUS status,
++                          uint32_t transaction_id) {
++  if (!gatt_server_value_is_current(tcb, request, false)) {
++    return;
++  }
++  tGATT_REG* reg = gatt_get_regcb(gatt_get_gatt_if(request.value.conn_id));
++  if (reg->app_cb.p_server_send_cb != nullptr) {
++    reg->app_cb.p_server_send_cb(request.value.conn_id, status);
++  } else if (status == GATT_SUCCESS && request.indication && reg->app_cb.p_req_cb != nullptr) {
++    reg->app_cb.p_req_cb->conf_cb(request.value.conn_id, transaction_id, tcb.peer_bda);
++  }
++}
++
++void gatt_server_cancel_service(uint64_t generation) {
++  for (auto& tcb : gatt_cb.tcb) {
++    cancel_server_values(
++            tcb, [generation](const auto& value) { return value.service_generation == generation; },
++            true);
++  }
++}
++
++void gatt_server_cancel_registration(tGATT_IF gatt_if, uint64_t generation) {
++  for (auto& tcb : gatt_cb.tcb) {
++    cancel_server_values(
++            tcb,
++            [=](const auto& value) {
++              return value.registration_generation == generation &&
++                     gatt_get_gatt_if(value.value.conn_id) == gatt_if;
++            },
++            false);
++  }
++}
++
++void gatt_server_cleanup(tGATT_TCB& tcb, bool notify) {
++  const uint64_t generation = tcb.server_generation;
++  cancel_server_values(tcb, [](const auto&) { return true; }, notify);
++  if (tcb.server_generation != generation) {
++    return;
++  }
++  tcb.server_indications.clear();
++  tcb.server_notification.reset();
++}
++
++void gatt_server_cancel_bearer(tGATT_TCB& tcb, uint16_t cid) {
++  auto it = tcb.server_indications.find(cid);
++  if (it == tcb.server_indications.end()) {
++    return;
++  }
++  auto request = it->second;
++  tcb.server_indications.erase(it);
++  if (!request.canceled) {
++    gatt_server_complete(tcb, request, GATT_ERROR);
++  }
++}
++
++void gatt_server_drain_indications(tGATT_TCB& tcb) {
++  const uint64_t generation = tcb.server_generation;
++  while (tcb.in_use && tcb.server_generation == generation && !tcb.pending_ind_q.empty()) {
++    auto request = tcb.pending_ind_q.front();
++    tGATT_REG* reg = gatt_get_regcb(gatt_get_gatt_if(request.value.conn_id));
++    uint16_t* handle = nullptr;
++    uint16_t cid = 0;
++    if (reg != nullptr && gatt_server_value_is_current(tcb, request) &&
++        !gatt_tcb_get_cid_available_for_indication(&tcb, reg->eatt_support, &handle, &cid)) {
++      break;
++    }
++    tcb.pending_ind_q.pop_front();
++    tGATT_STATUS status = gatt_server_send_value(tcb, request, true, true);
++    if (status != GATT_SUCCESS && status != GATT_CONGESTED && status != GATT_PENDING) {
++      gatt_server_complete(tcb, request, status);
++    }
++  }
+ }
+ 
+ /*******************************************************************************
+@@ -317,7 +589,7 @@ bool gatt_find_the_connected_bda(uint8_t start_idx, RawAddress& bda, uint8_t* p_
+  *
+  ******************************************************************************/
+ bool gatt_is_srv_chg_ind_pending(tGATT_TCB* p_tcb) {
+-  log::verbose("is_queue_empty={}", fixed_queue_is_empty(p_tcb->pending_ind_q));
++  log::verbose("is_queue_empty={}", p_tcb->pending_ind_q.empty());
+ 
+   if (p_tcb->indicate_handle == gatt_cb.handle_of_h_r) {
+     return true;
+@@ -328,14 +600,12 @@ bool gatt_is_srv_chg_ind_pending(tGATT_TCB* p_tcb) {
+     return true;
+   }
+ 
+-  if (fixed_queue_is_empty(p_tcb->pending_ind_q)) {
++  if (p_tcb->pending_ind_q.empty()) {
+     return false;
+   }
+ 
+-  list_t* list = fixed_queue_get_list(p_tcb->pending_ind_q);
+-  for (const list_node_t* node = list_begin(list); node != list_end(list); node = list_next(node)) {
+-    tGATT_VALUE* p_buf = (tGATT_VALUE*)list_node(node);
+-    if (p_buf->handle == gatt_cb.handle_of_h_r) {
++  for (const auto& pending : p_tcb->pending_ind_q) {
++    if (pending.value.handle == gatt_cb.handle_of_h_r) {
+       return true;
+     }
+   }
+@@ -519,9 +789,12 @@ tGATT_TCB* gatt_allocate_tcb_by_bdaddr(const RawAddress& bda, tBT_TRANSPORT tran
+       continue;
+     }
+ 
++    const uint64_t server_generation = gatt_server_next_generation();
++    if (server_generation == 0) {
++      return nullptr;
++    }
+     *p_tcb = tGATT_TCB();
+-
+-    p_tcb->pending_ind_q = fixed_queue_new(SIZE_MAX);
++    p_tcb->server_generation = server_generation;
+     p_tcb->conf_timer = alarm_new("gatt.conf_timer");
+     p_tcb->ind_ack_timer = alarm_new("gatt.ind_ack_timer");
+     p_tcb->in_use = true;
+@@ -1776,6 +2049,11 @@ void gatt_cleanup_upon_disc(const RawAddress& bda, tGATT_DISCONN_REASON reason,
+   }
+ 
+   gatt_set_ch_state(p_tcb, GATT_CH_CLOSE);
++  const uint64_t generation = p_tcb->server_generation;
++  gatt_server_cleanup(*p_tcb, true);
++  if (!p_tcb->in_use || p_tcb->server_generation != generation) {
++    return;
++  }
+ 
+   if (transport == BT_TRANSPORT_LE) {
+     /* Notify EATT about disconnection. */
+diff --git a/system/stack/gatt/stack_app.cc b/system/stack/gatt/stack_app.cc
+index 2bafa1c49f0b6a129de9287637662ca85c5227d9..7d212c639eaa5830dc98cf5911ac9cc5e3166a29 100644
+--- a/system/stack/gatt/stack_app.cc
++++ b/system/stack/gatt/stack_app.cc
+@@ -75,11 +75,16 @@ tGATT_IF appRegister(const Uuid& app_uuid128, const std::string& name, const tGA
+   if (gatt_if == GATT_IF_INVALID) {
+     return gatt_if;
+   }
++  const uint64_t server_generation = gatt_server_next_generation();
++  if (server_generation == 0) {
++    return GATT_IF_INVALID;
++  }
+ 
+   auto [it, ret] = gatt_cb.cl_rcb_map.emplace(gatt_if, std::make_unique<tGATT_REG>());
+   tGATT_REG* p_reg = it->second.get();
+   p_reg->app_uuid128 = app_uuid128;
+   p_reg->gatt_if = gatt_if;
++  p_reg->server_generation = server_generation;
+   p_reg->app_cb = *p_cb_info;
+   p_reg->in_use = true;
+   p_reg->eatt_support = eatt_support;
+@@ -127,6 +132,9 @@ void appDeregister(tGATT_IF gatt_if) {
+     return;
+   }
+ 
++  gatt_server_cancel_registration(gatt_if, p_reg->server_generation);
++  p_reg->server_generation = 0;
++
+   /* stop all services  */
+   /* todo an application can not be deregistered if its services is also used by
+     other application
+diff --git a/system/stack/include/stack_app.h b/system/stack/include/stack_app.h
+index 935e2c78d0f1605cfceb19844480bbde4b7b80da..c3a69e973da84a5bc4c3657cdfd009f50dd9d4e2 100644
+--- a/system/stack/include/stack_app.h
++++ b/system/stack/include/stack_app.h
+@@ -80,6 +80,10 @@ typedef void(tGATT_CHARACTERISTICS_UNOFFLOADED_CB)(tGATT_IF gatt_if, tCONN_ID co
+ /* Define a callback function when offloaded service change indication is requested */
+ typedef void(tGATT_OFFLOADED_SERVICE_CHG_CB)(tCONN_ID conn_id);
+ 
++/* Completion of a deferred server value send. This carries a status, not a
++ * server request transaction id. Indications complete only after acknowledgement. */
++typedef void(tGATT_SERVER_SEND_CBACK)(tCONN_ID conn_id, tGATT_STATUS status);
++
+ /* Define the structure that applications use to register with
+  * GATT. This structure includes callback functions. All functions
+  * MUST be provided.
+@@ -97,6 +101,7 @@ typedef struct {
+   tGATT_SUBRATE_CHG_CB* p_subrate_chg_cb{nullptr};
+   tGATT_CHARACTERISTICS_UNOFFLOADED_CB* p_characteristics_unoffloaded_cb{nullptr};
+   tGATT_OFFLOADED_SERVICE_CHG_CB* p_offloaded_service_chg_cb{nullptr};
++  tGATT_SERVER_SEND_CBACK* p_server_send_cb{nullptr};
+ } tGATT_CBACK;
+ 
+ inline constexpr tGATT_IF GATT_IF_INVALID = static_cast<tGATT_IF>(0);
+diff --git a/system/stack/l2cap/l2c_fcr.cc b/system/stack/l2cap/l2c_fcr.cc
+index 60ddaff473ecdb72607a54b0aefd60fe09856410..3924270ffcdd7218baf965c364b8498ab4009950 100644
+--- a/system/stack/l2cap/l2c_fcr.cc
++++ b/system/stack/l2cap/l2c_fcr.cc
+@@ -1849,6 +1849,13 @@ uint8_t l2c_fcr_process_peer_cfg_req(tL2C_CCB* p_ccb, tL2CAP_CFG_INFO* p_cfg) {
+                            L2CAP_SDU_LEN_OFFSET - fcs_len;
+       }
+ 
++      /* Ensure the MPS is at least the minimum */
++      if (p_cfg->fcr.mps > 0 && p_cfg->fcr.mps < 8) {
++        p_cfg->fcr.mps = 8;
++        p_ccb->out_cfg_fcr_present = true;
++        fcr_ok = L2CAP_PEER_CFG_UNACCEPTABLE;
++      }
++
+       /* Ensure the MPS is not bigger than the MTU */
+       if ((p_cfg->fcr.mps == 0) || (p_cfg->fcr.mps > p_ccb->peer_cfg.mtu)) {
+         p_cfg->fcr.mps = p_ccb->peer_cfg.mtu;
+diff --git a/system/stack/mock/mock_stack_btm_sec.cc b/system/stack/mock/mock_stack_btm_sec.cc
+index 93e0bb83906c5db36700314ef271d07f52a2816f..024e7d442a7fd51dc99456847b084b9831180683 100644
+--- a/system/stack/mock/mock_stack_btm_sec.cc
++++ b/system/stack/mock/mock_stack_btm_sec.cc
+@@ -61,6 +61,7 @@ struct btm_sec_get_device_link_key_type btm_sec_get_device_link_key_type;
+ struct btm_sec_is_le_security_pending btm_sec_is_le_security_pending;
+ struct btm_sec_register btm_sec_register;
+ struct btm_set_encryption btm_set_encryption;
++struct btm_set_server_encryption btm_set_server_encryption;
+ struct btm_set_pin_type btm_set_pin_type;
+ struct btm_set_security_level btm_set_security_level;
+ struct BTM_update_version_info BTM_update_version_info;
+@@ -128,6 +129,7 @@ tBTM_LINK_KEY_TYPE btm_sec_get_device_link_key_type::return_value = 0;
+ bool btm_sec_is_le_security_pending::return_value = false;
+ bool btm_sec_register::return_value = false;
+ tBTM_STATUS btm_set_encryption::return_value = tBTM_STATUS::BTM_SUCCESS;
++tBTM_STATUS btm_set_server_encryption::return_value = tBTM_STATUS::BTM_SUCCESS;
+ bool btm_set_security_level::return_value = false;
+ DEV_CLASS btm_get_dev_class::return_value = kDevClassEmpty;
+ tBTM_STATUS btm_sec_bond_by_transport::return_value = tBTM_STATUS::BTM_SUCCESS;
+@@ -228,6 +230,20 @@ tBTM_STATUS btm_set_encryption(const RawAddress& bd_addr, tBT_TRANSPORT transpor
+   return test::mock::stack_btm_sec::btm_set_encryption(bd_addr, transport, p_callback, p_ref_data,
+                                                        sec_act);
+ }
++tBTM_STATUS btm_set_server_encryption(const RawAddress& bd_addr, tBT_TRANSPORT transport,
++                                      tBTM_SEC_CALLBACK* p_callback, void* p_ref_data,
++                                      tBTM_BLE_SEC_ACT sec_act) {
++  inc_func_call_count(__func__);
++  return test::mock::stack_btm_sec::btm_set_server_encryption(bd_addr, transport, p_callback,
++                                                              p_ref_data, sec_act);
++}
++void btm_sec_cancel_server_encrypt_request(tBT_TRANSPORT, tBTM_SEC_CALLBACK*, void*) {
++  inc_func_call_count(__func__);
++}
++void btm_sec_complete_server_encrypt_requests(const BtmDevice&, tBT_TRANSPORT, tBTM_STATUS) {
++  inc_func_call_count(__func__);
++}
++
+ void btm_set_pin_type(uint8_t pin_type, PinCode pin_code, uint8_t pin_code_len) {
+   inc_func_call_count(__func__);
+   test::mock::stack_btm_sec::btm_set_pin_type(pin_type, pin_code, pin_code_len);
+diff --git a/system/stack/mock/mock_stack_btm_sec.h b/system/stack/mock/mock_stack_btm_sec.h
+index 492b33bececd4e06e2ad024497b350658b224a69..6d99aa020ec4f06448cc70b6ae76f459c8b8c736 100644
+--- a/system/stack/mock/mock_stack_btm_sec.h
++++ b/system/stack/mock/mock_stack_btm_sec.h
+@@ -288,6 +288,22 @@ struct btm_set_encryption {
+ };
+ extern struct btm_set_encryption btm_set_encryption;
+ 
++struct btm_set_server_encryption {
++  static tBTM_STATUS return_value;
++  std::function<tBTM_STATUS(const RawAddress& bd_addr, tBT_TRANSPORT transport,
++                            tBTM_SEC_CALLBACK* p_callback, void* p_ref_data,
++                            tBTM_BLE_SEC_ACT sec_act)>
++          body{[](const RawAddress& /* bd_addr */, tBT_TRANSPORT /* transport */,
++                  tBTM_SEC_CALLBACK* /* p_callback */, void* /* p_ref_data */,
++                  tBTM_BLE_SEC_ACT /* sec_act */) { return return_value; }};
++  tBTM_STATUS operator()(const RawAddress& bd_addr, tBT_TRANSPORT transport,
++                         tBTM_SEC_CALLBACK* p_callback, void* p_ref_data,
++                         tBTM_BLE_SEC_ACT sec_act) {
++    return body(bd_addr, transport, p_callback, p_ref_data, sec_act);
++  }
++};
++extern struct btm_set_server_encryption btm_set_server_encryption;
++
+ // Name: btm_set_pin_type
+ // Params: uint8_t pin_type, PinCode pin_code, uint8_t pin_code_len
+ // Return: void
+diff --git a/system/stack/mock/mock_stack_gatt_api.cc b/system/stack/mock/mock_stack_gatt_api.cc
+index 373244b0cad90d6bd2d0fde35813a8ef1d14e0ac..e39c4fe2705b7ca1c5ca36809f00efbe26ad6e1f 100644
+--- a/system/stack/mock/mock_stack_gatt_api.cc
++++ b/system/stack/mock/mock_stack_gatt_api.cc
+@@ -25,6 +25,7 @@
+ #include <cstdint>
+ #include <string>
+ 
++#include "stack/gatt/gatt_int.h"
+ #include "test/common/mock_functions.h"
+ 
+ // Original usings
+@@ -242,3 +243,13 @@ bool GATT_BR_Connect(tGATT_IF gatt_if, const RawAddress& bd_addr) {
+   return test::mock::stack_gatt_api::GATT_BR_Connect(gatt_if, bd_addr);
+ }
+ // END mockcify generation
++
++// The server-queue unit target links the real queue/ACK code and this existing
++// API mock boundary. The complete-stack target exercises the real sender.
++tGATT_STATUS gatt_server_send_value(tGATT_TCB&, tGATT_SERVER_VALUE request, bool, bool) {
++  return request.indication
++                 ? GATTS_HandleValueIndication(request.value.conn_id, request.value.handle,
++                                               request.value.len, request.value.value)
++                 : GATTS_HandleValueNotification(request.value.conn_id, request.value.handle,
++                                                 request.value.len, request.value.value);
++}
+diff --git a/system/stack/test/a2dp/a2dp_opus_unittest.cc b/system/stack/test/a2dp/a2dp_opus_unittest.cc
+index eb517fd9a846ee225ef90ad6f39fe0c1ed030549..c8b3f78df66f6f0844a02757ade119150066d183 100644
+--- a/system/stack/test/a2dp/a2dp_opus_unittest.cc
++++ b/system/stack/test/a2dp/a2dp_opus_unittest.cc
+@@ -15,6 +15,8 @@
+  */
+ 
+ #include <gtest/gtest.h>
++#include <stdio.h>
++#include <opus.h>
+ 
+ #include <chrono>
+ #include <cstdint>
+@@ -221,5 +223,35 @@ TEST_F(A2dpOpusTest, decoded_data_cb_invoked) {
+   osi_free(packet);
+ }
+ 
++TEST_F(A2dpOpusTest, decode_packet_60ms_overflow_repro) {
++  promise = {};
++  auto data_cb = +[](uint8_t* /*p_buf*/, uint32_t /*len*/) {};
++  InitializeDecoder(data_cb);
++
++  // Create a real 60ms Opus packet
++  int err;
++  OpusEncoder* enc = opus_encoder_create(48000, 2, OPUS_APPLICATION_VOIP, &err);
++  ASSERT_NE(enc, nullptr);
++  opus_encoder_ctl(enc, OPUS_SET_BITRATE(12000));
++
++  std::vector<int16_t> pcm_in(2880 * 2, 0);
++  std::vector<uint8_t> opus_pkt(4096);
++  int pkt_len = opus_encode(enc, pcm_in.data(), 2880, opus_pkt.data(), opus_pkt.size());
++  ASSERT_GT(pkt_len, 0);
++  opus_encoder_destroy(enc);
++
++  // A2DP Opus packet has 1-byte header
++  std::vector<uint8_t> data(pkt_len + 1);
++  data[0] = 1;  // 1 frame
++  std::copy(opus_pkt.begin(), opus_pkt.begin() + pkt_len, data.begin() + 1);
++
++  BT_HDR* packet = AllocateL2capPacket(data);
++  packet->offset = 0;
++
++  // This should trigger the overflow.
++  decoder_iface_->decode_packet(packet);
++  osi_free(packet);
++}
++
+ }  // namespace testing
+ }  // namespace bluetooth
+diff --git a/system/stack/test/btm/stack_btm_sec_test.cc b/system/stack/test/btm/stack_btm_sec_test.cc
+index 7d064d8f8e73ec0a6dd0fee16429564e78a09bb9..9e0cb5459687e21ef88b3273e98c8d158c4a9aff 100644
+--- a/system/stack/test/btm/stack_btm_sec_test.cc
++++ b/system/stack/test/btm/stack_btm_sec_test.cc
+@@ -21,8 +21,11 @@
+ #include <gmock/gmock.h>
+ #include <gtest/gtest.h>
+ 
++#include <functional>
++#include <future>
+ #include <vector>
+ 
++#include "hci/controller_mock.h"
+ #include "hci/hci_layer_mock.h"
+ #include "internal_include/bt_target.h"
+ #include "stack/btm/btm_ble_sec.h"
+@@ -32,9 +35,12 @@
+ #include "stack/btm/btm_sec.h"
+ #include "stack/btm/btm_security.h"
+ #include "stack/btm/internal/btm_api.h"
++#include "stack/eatt/eatt.h"
++#include "stack/include/acl_api.h"
+ #include "stack/include/btm_status.h"
+ #include "stack/include/main_thread.h"
+ #include "stack/include/sec_hci_link_interface.h"
++#include "stack/mock/mock_stack_hcic_layer.h"
+ #include "stack/test/btm/btm_test_fixtures.h"
+ #include "test/mock/mock_main_shim_entry.h"
+ 
+@@ -93,6 +99,7 @@ class StackBtmSecWithInitFreeTest : public StackBtmSecWithQueuesTest {
+ public:
+ protected:
+   void SetUp() override {
++    hcic::SetMockHcicInterface(&legacy_hci_mock_);
+     main_thread_start_up();
+     post_on_bt_main([]() { log::info("Main thread started up"); });
+     StackBtmSecWithQueuesTest::SetUp();
+@@ -103,7 +110,9 @@ protected:
+     main_thread_shut_down();
+     get_security_client_interface().BTM_Sec_Free();
+     StackBtmSecWithQueuesTest::TearDown();
++    hcic::SetMockHcicInterface(nullptr);
+   }
++  ::testing::NiceMock<hcic::MockHcicInterface> legacy_hci_mock_;
+ };
+ 
+ TEST_F(StackBtmSecWithInitFreeTest, btm_sec_encrypt_change) {
+@@ -445,8 +454,8 @@ protected:
+     p_device_ = btm_sec_allocate_dev_rec(kRawAddress);
+     ASSERT_NE(p_device_, nullptr);
+     p_device_->hci_handle = 0x1;  // Needed for btm_sec_service_access_request
+-    p_device_->sec_rec.sec_flags |= BTM_SEC_NAME_KNOWN;  // Avoid RNR
+-    p_device_->sm4 = BTM_SM4_TRUE;                       // Enable SM4 path
++    p_device_->sec_rec.sec_flags |= BTM_SEC_NAME_KNOWN;       // Avoid RNR
++    p_device_->sm4 = BTM_SM4_TRUE;                            // Enable SM4 path
+     BtmSecurity::Get().pairing_state_ = BTM_PAIR_STATE_IDLE;  // Ensure not busy
+   }
+ 
+@@ -671,3 +680,337 @@ TEST_F(StackBtmSecLinkKeyRequestTest, LinkKeyRequest_DisconnectCancelsTimer) {
+ 
+   wipe_secrets_and_remove(p_device);
+ }
++
++namespace {
++struct ServerEncryptionResults {
++  std::vector<tBTM_STATUS> statuses;
++};
++void ServerEncryptionResult(RawAddress, tBT_TRANSPORT, void* reference, tBTM_STATUS status) {
++  static_cast<ServerEncryptionResults*>(reference)->statuses.push_back(status);
++}
++void OnBtmMain(std::function<void()> work) {
++  std::promise<void> done;
++  auto completed = done.get_future();
++  post_on_bt_main([&] {
++    work();
++    done.set_value();
++  });
++  completed.get();
++}
++}  // namespace
++
++class StackBtmServerSecurityTest : public StackBtmSecWithInitFreeTest {
++protected:
++  void SetUp() override {
++    bluetooth::hci::testing::mock_controller_ =
++            std::make_unique<::testing::NiceMock<bluetooth::hci::testing::MockController>>();
++    StackBtmSecWithInitFreeTest::SetUp();
++    OnBtmMain([] {
++      BtmSecurity::Get().app_ = &dummy_app_reg;
++      bluetooth::eatt::EattExtension::GetInstance()->Start();
++    });
++  }
++  void TearDown() override {
++    OnBtmMain([&] {
++      bluetooth::eatt::EattExtension::GetInstance()->Stop();
++      if (owned_le_acl_ != nullptr) {
++        *owned_le_acl_ = {};
++      }
++    });
++    StackBtmSecWithInitFreeTest::TearDown();
++    bluetooth::hci::testing::mock_controller_.reset();
++  }
++  bool BindLeTransport(BtmDevice& device) {
++    if (btm_acl_for_bda(kRawAddress, BT_TRANSPORT_LE) != nullptr) {
++      return false;
++    }
++    AclLinkSpec spec = {.addrt = {.type = BLE_ADDR_PUBLIC, .bda = kRawAddress},
++                        .transport = BT_TRANSPORT_LE};
++    btm_acl_created(spec, 0x42, HCI_ROLE_CENTRAL);
++    owned_le_acl_ = btm_acl_for_bda(kRawAddress, BT_TRANSPORT_LE);
++    if (owned_le_acl_ == nullptr) {
++      return false;
++    }
++    device.ble_hci_handle = 0x42;
++    device.ble.pseudo_addr = kRawAddress;
++    device.sec_rec.ble_keys.key_size = 16;
++    return true;
++  }
++  tACL_CONN* owned_le_acl_ = nullptr;
++};
++
++TEST_F(StackBtmServerSecurityTest, ServerEncryptionImmediateSuccessHasOneCompletion) {
++  ServerEncryptionResults results;
++  OnBtmMain([&] {
++    set_com_android_bluetooth_flags_force_encryption_post_successful_pairing(true);
++    auto* device = btm_sec_allocate_dev_rec(kRawAddress);
++    ASSERT_NE(device, nullptr);
++    device->ble_hci_handle = 0x42;
++    device->sec_rec.sec_flags |= BTM_SEC_LE_ENCRYPTED;
++    ASSERT_EQ(btm_set_server_encryption(kRawAddress, BT_TRANSPORT_LE, ServerEncryptionResult,
++                                        &results, BTM_BLE_SEC_ENCRYPT),
++              tBTM_STATUS::BTM_SUCCESS);
++    EXPECT_TRUE(BtmSecurity::Get().enc_request_q_.empty());
++  });
++  OnBtmMain([] {});
++  ASSERT_EQ(results.statuses.size(), 1u);
++  EXPECT_EQ(results.statuses[0], tBTM_STATUS::BTM_SUCCESS);
++  OnBtmMain([&] {
++    auto* device = btm_get_dev(kRawAddress);
++    btm_sec_complete_server_encrypt_requests(*device, BT_TRANSPORT_LE, tBTM_STATUS::BTM_SUCCESS);
++    device->ble_hci_handle = HCI_INVALID_HANDLE;
++    wipe_secrets_and_remove(device);
++    com_android_bluetooth_flags_reset_flags();
++  });
++  OnBtmMain([] {});
++  EXPECT_EQ(results.statuses.size(), 1u);
++}
++
++TEST_F(StackBtmServerSecurityTest, ServerEncryptionOnlyOtherBearerBusyDoesNotQueue) {
++  ServerEncryptionResults results;
++  OnBtmMain([&] {
++    set_com_android_bluetooth_flags_force_encryption_post_successful_pairing(true);
++    auto* device = btm_sec_allocate_dev_rec(kRawAddress);
++    ASSERT_NE(device, nullptr);
++    device->ble_hci_handle = 0x42;
++    device->sec_rec.classic_link = tSECURITY_STATE::ENCRYPTING;
++    device->sec_rec.le_link = tSECURITY_STATE::IDLE;
++    EXPECT_EQ(btm_set_server_encryption(kRawAddress, BT_TRANSPORT_LE, ServerEncryptionResult,
++                                        &results, BTM_BLE_SEC_ENCRYPT),
++              tBTM_STATUS::BTM_BUSY);
++    EXPECT_TRUE(BtmSecurity::Get().enc_request_q_.empty());
++    device->ble_hci_handle = HCI_INVALID_HANDLE;
++    wipe_secrets_and_remove(device);
++    com_android_bluetooth_flags_reset_flags();
++  });
++  OnBtmMain([] {});
++  EXPECT_TRUE(results.statuses.empty());
++}
++
++TEST_F(StackBtmServerSecurityTest, ServerTerminalFailureDetachesOnlyTrackedRequestsBeforeCallback) {
++  ServerEncryptionResults server, legacy;
++  OnBtmMain([&] {
++    set_com_android_bluetooth_flags_force_encryption_post_successful_pairing(true);
++    auto* device = btm_sec_allocate_dev_rec(kRawAddress);
++    ASSERT_NE(device, nullptr);
++    device->ble_hci_handle = 0x42;
++    device->sec_rec.le_link = tSECURITY_STATE::AUTHENTICATING;
++    EXPECT_EQ(btm_set_server_encryption(kRawAddress, BT_TRANSPORT_LE, ServerEncryptionResult,
++                                        &server, BTM_BLE_SEC_ENCRYPT),
++              tBTM_STATUS::BTM_CMD_STARTED);
++    EXPECT_EQ(btm_set_encryption(kRawAddress, BT_TRANSPORT_LE, ServerEncryptionResult, &legacy,
++                                 BTM_BLE_SEC_ENCRYPT),
++              tBTM_STATUS::BTM_CMD_STARTED);
++    ASSERT_EQ(BtmSecurity::Get().enc_request_q_.size(), 2u);
++    btm_sec_complete_server_encrypt_requests(*device, BT_TRANSPORT_LE,
++                                             tBTM_STATUS::BTM_FAILED_ON_SECURITY);
++    ASSERT_EQ(BtmSecurity::Get().enc_request_q_.size(), 1u);
++    EXPECT_FALSE(BtmSecurity::Get().enc_request_q_.front().server_request);
++  });
++  OnBtmMain([] {});
++  ASSERT_EQ(server.statuses.size(), 1u);
++  EXPECT_EQ(server.statuses[0], tBTM_STATUS::BTM_FAILED_ON_SECURITY);
++  EXPECT_TRUE(legacy.statuses.empty());
++  OnBtmMain([&] {
++    auto* device = btm_get_dev(kRawAddress);
++    btm_sec_complete_server_encrypt_requests(*device, BT_TRANSPORT_LE,
++                                             tBTM_STATUS::BTM_FAILED_ON_SECURITY);
++    BtmSecurity::Get().enc_request_q_.clear();  // retire this test's uncompleted legacy fixture
++    device->ble_hci_handle = HCI_INVALID_HANDLE;
++    wipe_secrets_and_remove(device);
++    com_android_bluetooth_flags_reset_flags();
++  });
++  OnBtmMain([] {});
++  EXPECT_EQ(server.statuses.size(), 1u);
++}
++
++TEST_F(StackBtmServerSecurityTest, ServerCancellationUsesExactOpaqueOwnerAcrossAddressAliases) {
++  ServerEncryptionResults first, second;
++  OnBtmMain([&] {
++    set_com_android_bluetooth_flags_force_encryption_post_successful_pairing(true);
++    auto* device = btm_sec_allocate_dev_rec(kRawAddress);
++    ASSERT_NE(device, nullptr);
++    device->ble_hci_handle = 0x42;
++    device->sec_rec.le_link = tSECURITY_STATE::AUTHENTICATING;
++    ASSERT_EQ(btm_set_server_encryption(kRawAddress, BT_TRANSPORT_LE, ServerEncryptionResult,
++                                        &first, BTM_BLE_SEC_ENCRYPT),
++              tBTM_STATUS::BTM_CMD_STARTED);
++    ASSERT_EQ(btm_set_server_encryption(kRawAddress, BT_TRANSPORT_LE, ServerEncryptionResult,
++                                        &second, BTM_BLE_SEC_ENCRYPT),
++              tBTM_STATUS::BTM_CMD_STARTED);
++    BtmSecurity::Get().enc_request_q_.front().bd_addr = RawAddress("AA:BB:CC:DD:EE:FF");
++    btm_sec_cancel_server_encrypt_request(BT_TRANSPORT_LE, ServerEncryptionResult, &first);
++    ASSERT_EQ(BtmSecurity::Get().enc_request_q_.size(), 1u);
++    EXPECT_EQ(BtmSecurity::Get().enc_request_q_.front().ref, &second);
++    btm_sec_cancel_server_encrypt_request(BT_TRANSPORT_LE, ServerEncryptionResult, &second);
++    EXPECT_TRUE(BtmSecurity::Get().enc_request_q_.empty());
++    device->ble_hci_handle = HCI_INVALID_HANDLE;
++    wipe_secrets_and_remove(device);
++    com_android_bluetooth_flags_reset_flags();
++  });
++  OnBtmMain([] {});
++  EXPECT_TRUE(first.statuses.empty());
++  EXPECT_TRUE(second.statuses.empty());
++}
++
++TEST_F(StackBtmServerSecurityTest, ServerClassicAuthenticationFailureIsTerminal) {
++  ServerEncryptionResults results;
++  OnBtmMain([&] {
++    set_com_android_bluetooth_flags_force_encryption_post_successful_pairing(true);
++    auto* device = btm_sec_allocate_dev_rec(kRawAddress);
++    ASSERT_NE(device, nullptr);
++    device->hci_handle = 0x42;
++    device->sec_rec.classic_link = tSECURITY_STATE::AUTHENTICATING;
++    ASSERT_EQ(btm_set_server_encryption(kRawAddress, BT_TRANSPORT_BR_EDR, ServerEncryptionResult,
++                                        &results, BTM_BLE_SEC_ENCRYPT),
++              tBTM_STATUS::BTM_CMD_STARTED);
++    btm_sec_auth_complete(0x42, HCI_ERR_KEY_MISSING);
++    EXPECT_TRUE(BtmSecurity::Get().enc_request_q_.empty());
++  });
++  OnBtmMain([] {});
++  ASSERT_EQ(results.statuses.size(), 1u);
++  EXPECT_NE(results.statuses[0], tBTM_STATUS::BTM_SUCCESS);
++  OnBtmMain([&] {
++    if (auto* device = btm_get_dev(kRawAddress)) {
++      device->hci_handle = HCI_INVALID_HANDLE;
++      wipe_secrets_and_remove(device);
++    }
++    com_android_bluetooth_flags_reset_flags();
++  });
++}
++
++TEST_F(StackBtmServerSecurityTest, ClassicEncryptionUsesMeasuredSizeAndClearsItOnDisable) {
++  OnBtmMain([&] {
++    auto* device = btm_sec_allocate_dev_rec(kRawAddress);
++    ASSERT_NE(device, nullptr);
++    device->hci_handle = 0x42;
++    btm_sec_encrypt_change(0x42, HCI_SUCCESS, HCI_ENCRYPT_MODE_ON, 7);
++    EXPECT_EQ(device->sec_rec.get_encryption_key_size(), 7);
++    btm_sec_encrypt_change(0x42, HCI_SUCCESS, HCI_ENCRYPT_MODE_DISABLED, 7);
++    EXPECT_EQ(device->sec_rec.get_encryption_key_size(), 0);
++    device->hci_handle = HCI_INVALID_HANDLE;
++    wipe_secrets_and_remove(device);
++  });
++}
++
++TEST_F(StackBtmServerSecurityTest, ServerSmpFailureRetiresPendingRequest) {
++  ServerEncryptionResults results;
++  OnBtmMain([&] {
++    set_com_android_bluetooth_flags_force_encryption_post_successful_pairing(true);
++    auto* device = btm_sec_allocate_dev_rec(kRawAddress);
++    ASSERT_NE(device, nullptr);
++    device->ble_hci_handle = 0x42;
++    device->sec_rec.le_link = tSECURITY_STATE::AUTHENTICATING;
++    ASSERT_EQ(btm_set_server_encryption(kRawAddress, BT_TRANSPORT_LE, ServerEncryptionResult,
++                                        &results, BTM_BLE_SEC_ENCRYPT),
++              tBTM_STATUS::BTM_CMD_STARTED);
++    tSMP_EVT_DATA data{};
++    data.cmplt.reason = SMP_PAIR_FAIL_UNKNOWN;
++    data.cmplt.smp_over_br = false;
++    EXPECT_EQ(btm_proc_smp_cback(SMP_COMPLT_EVT, kRawAddress, &data), tBTM_STATUS::BTM_SUCCESS);
++    EXPECT_TRUE(BtmSecurity::Get().enc_request_q_.empty());
++  });
++  OnBtmMain([] {});
++  ASSERT_EQ(results.statuses.size(), 1u);
++  EXPECT_EQ(results.statuses[0], tBTM_STATUS::BTM_FAILED_ON_SECURITY);
++  OnBtmMain([&] {
++    if (auto* device = btm_get_dev(kRawAddress)) {
++      device->ble_hci_handle = HCI_INVALID_HANDLE;
++      wipe_secrets_and_remove(device);
++    }
++    com_android_bluetooth_flags_reset_flags();
++  });
++}
++
++TEST_F(StackBtmServerSecurityTest, ServerDisconnectRetiresPendingRequest) {
++  ServerEncryptionResults results;
++  OnBtmMain([&] {
++    set_com_android_bluetooth_flags_force_encryption_post_successful_pairing(true);
++    auto* device = btm_sec_allocate_dev_rec(kRawAddress);
++    ASSERT_NE(device, nullptr);
++    device->ble_hci_handle = 0x42;
++    device->sec_rec.le_link = tSECURITY_STATE::AUTHENTICATING;
++    ASSERT_EQ(btm_set_server_encryption(kRawAddress, BT_TRANSPORT_LE, ServerEncryptionResult,
++                                        &results, BTM_BLE_SEC_ENCRYPT),
++              tBTM_STATUS::BTM_CMD_STARTED);
++    btm_sec_disconnected(0x42, HCI_ERR_CONN_CAUSE_LOCAL_HOST, "native server regression test");
++    EXPECT_TRUE(BtmSecurity::Get().enc_request_q_.empty());
++  });
++  OnBtmMain([] {});
++  ASSERT_EQ(results.statuses.size(), 1u);
++  EXPECT_EQ(results.statuses[0], tBTM_STATUS::BTM_WRONG_MODE);
++  OnBtmMain([&] {
++    if (auto* device = btm_get_dev(kRawAddress)) {
++      wipe_secrets_and_remove(device);
++    }
++    com_android_bluetooth_flags_reset_flags();
++  });
++}
++
++TEST_F(StackBtmServerSecurityTest, QueuedServerRequestCompletesOnLeEncryptionEvent) {
++  ServerEncryptionResults results;
++  OnBtmMain([&] {
++    set_com_android_bluetooth_flags_force_encryption_post_successful_pairing(true);
++    auto* device = btm_sec_allocate_dev_rec(kRawAddress);
++    ASSERT_NE(device, nullptr);
++    ASSERT_TRUE(BindLeTransport(*device));
++    device->sec_rec.le_link = tSECURITY_STATE::ENCRYPTING;
++    device->sec_rec.le_enc_key_size = 16;
++    device->sec_rec.sec_flags |= BTM_SEC_LE_LINK_KEY_KNOWN;
++    ASSERT_EQ(btm_set_server_encryption(kRawAddress, BT_TRANSPORT_LE, ServerEncryptionResult,
++                                        &results, BTM_BLE_SEC_ENCRYPT),
++              tBTM_STATUS::BTM_CMD_STARTED);
++    btm_sec_encrypt_change(0x42, HCI_SUCCESS, HCI_ENCRYPT_MODE_ON, 16);
++    EXPECT_TRUE(device->sec_rec.is_le_device_encrypted());
++    EXPECT_TRUE(BtmSecurity::Get().enc_request_q_.empty());
++  });
++  OnBtmMain([] {});
++  ASSERT_EQ(results.statuses.size(), 1u);
++  EXPECT_EQ(results.statuses[0], tBTM_STATUS::BTM_SUCCESS);
++  OnBtmMain([&] {
++    auto* device = btm_get_dev(kRawAddress);
++    device->ble_hci_handle = HCI_INVALID_HANDLE;
++    wipe_secrets_and_remove(device);
++    com_android_bluetooth_flags_reset_flags();
++  });
++}
++
++TEST_F(StackBtmServerSecurityTest, PairingWaitsForNativeSmpTerminalCompletion) {
++  ServerEncryptionResults results;
++  OnBtmMain([&] {
++    set_com_android_bluetooth_flags_force_encryption_post_successful_pairing(true);
++    auto* device = btm_sec_allocate_dev_rec(kRawAddress);
++    ASSERT_NE(device, nullptr);
++    ASSERT_TRUE(BindLeTransport(*device));
++    tSMP_EVT_DATA request{};
++    ASSERT_EQ(btm_proc_smp_cback(SMP_SEC_REQUEST_EVT, kRawAddress, &request),
++              tBTM_STATUS::BTM_SUCCESS);
++    ASSERT_EQ(btm_set_server_encryption(kRawAddress, BT_TRANSPORT_LE, ServerEncryptionResult,
++                                        &results, BTM_BLE_SEC_ENCRYPT),
++              tBTM_STATUS::BTM_CMD_STARTED);
++    device->sec_rec.le_enc_key_size = 16;
++    device->sec_rec.sec_flags |= BTM_SEC_LE_LINK_KEY_KNOWN;
++    btm_sec_encrypt_change(0x42, HCI_SUCCESS, HCI_ENCRYPT_MODE_ON, 16);
++    EXPECT_TRUE(device->sec_rec.is_le_device_encrypted());
++    EXPECT_EQ(BtmSecurity::Get().enc_request_q_.size(), 1u);
++  });
++  OnBtmMain([] {});
++  EXPECT_TRUE(results.statuses.empty());
++  OnBtmMain([&] {
++    tSMP_EVT_DATA completion{};
++    completion.cmplt.reason = SMP_SUCCESS;
++    completion.cmplt.smp_over_br = false;
++    ASSERT_EQ(btm_proc_smp_cback(SMP_COMPLT_EVT, kRawAddress, &completion),
++              tBTM_STATUS::BTM_SUCCESS);
++    EXPECT_TRUE(BtmSecurity::Get().enc_request_q_.empty());
++  });
++  OnBtmMain([] {});
++  ASSERT_EQ(results.statuses.size(), 1u);
++  EXPECT_EQ(results.statuses[0], tBTM_STATUS::BTM_SUCCESS);
++  OnBtmMain([&] {
++    auto* device = btm_get_dev(kRawAddress);
++    device->ble_hci_handle = HCI_INVALID_HANDLE;
++    wipe_secrets_and_remove(device);
++    com_android_bluetooth_flags_reset_flags();
++  });
++}
+diff --git a/system/stack/test/btm/stack_btm_test.cc b/system/stack/test/btm/stack_btm_test.cc
+index e4b21070fb95418fa01230253525be0a5c9ee159..a7a6e0f828e735bc27b2810dc5df68c244901ce0 100644
+--- a/system/stack/test/btm/stack_btm_test.cc
++++ b/system/stack/test/btm/stack_btm_test.cc
+@@ -113,7 +113,9 @@ protected:
+     down_handler_->Clear();
+     delete down_handler_;
+     delete down_thread_;
+-    bluetooth::hci::testing::mock_hci_layer_.release();
++    bluetooth::hci::testing::mock_hci_layer_.reset();
++    bluetooth::hci::testing::mock_gd_shim_handler_ = nullptr;
++    hcic::SetMockHcicInterface(nullptr);
+     StackBtmTest::TearDown();
+   }
+   bluetooth::common::BidiQueue<bluetooth::hci::ScoView, bluetooth::hci::ScoBuilder> sco_queue_{10};
+diff --git a/system/stack/test/common/mock_eatt.cc b/system/stack/test/common/mock_eatt.cc
+index 1475c7e2134ee44eed142ac1acdd678ce3e31c02..809495646b1ad77de3156e96113fe61987904bfb 100644
+--- a/system/stack/test/common/mock_eatt.cc
++++ b/system/stack/test/common/mock_eatt.cc
+@@ -38,7 +38,7 @@ struct EattExtension::impl : public MockEattExtension {
+ 
+ void EattExtension::AddFromStorage(const RawAddress& /* bd_addr */) {}
+ 
+-EattExtension::EattExtension() : pimpl_(std::make_unique<impl>()) {}
++EattExtension::EattExtension() = default;
+ 
+ bool EattExtension::IsEattSupportedByPeer(const RawAddress& bd_addr) {
+   return pimpl_->IsEattSupportedByPeer(bd_addr);
+diff --git a/system/stack/test/eatt/eatt_test.cc b/system/stack/test/eatt/eatt_test.cc
+index 9e089688030e10d8fc68b89d95110e95b0ee1697..4d6ade45951a0cef0f75c4bf975c032bf17d86b2 100644
+--- a/system/stack/test/eatt/eatt_test.cc
++++ b/system/stack/test/eatt/eatt_test.cc
+@@ -55,6 +55,13 @@ extern struct fake_osi_alarm_set_on_mloop fake_osi_alarm_set_on_mloop_;
+ 
+ /* Needed for testing context */
+ static tGATT_TCB test_tcb;
++static std::vector<uint16_t> retired_server_cids;
++void gatt_server_cancel_bearer(tGATT_TCB& tcb, uint16_t cid) {
++  EXPECT_EQ(&tcb, &test_tcb);
++  EXPECT_EQ(bluetooth::eatt::EattExtension::GetInstance()->FindEattChannelByCid(tcb.peer_bda, cid),
++            nullptr);
++  retired_server_cids.push_back(cid);
++}
+ void gatt_consolidate(const RawAddress& /*identity_addr*/, const RawAddress& /*rpa*/) {}
+ void gatt_data_process(tGATT_TCB& /*tcb*/, uint16_t /*cid*/, BT_HDR* /*p_buf*/) { return; }
+ tGATT_TCB* gatt_find_tcb_by_addr(const RawAddress& /*bda*/, tBT_TRANSPORT /*transport*/) {
+@@ -226,7 +233,11 @@ protected:
+     set_security_client_interface(mock_btm_security_);
+ 
+     // Clear the static memory for each test case
+-    memset(&test_tcb, 0, sizeof(test_tcb));
++    test_tcb = {};
++    test_tcb.in_use = true;
++    test_tcb.server_generation = 1;
++    test_tcb.peer_bda = test_address;
++    retired_server_cids.clear();
+ 
+     EXPECT_CALL(mock_stack_l2cap_interface_, L2CA_RegisterLECoc(BT_PSM_EATT, _, _, _))
+             .WillOnce(DoAll(SaveArg<1>(&l2cap_app_info_), ::testing::ReturnArg<0>()));
+@@ -646,4 +657,18 @@ TEST_F(EattTest, DisconnectChannelOnIndicationConfirmationTimeout) {
+   fake_osi_alarm_expired(fake_osi_alarm_set_on_mloop_);
+ }
+ 
++TEST_F(EattTest, PeerDisconnectRetiresEachServerBearerAfterRemoval) {
++  ConnectDeviceEattSupported(2);
++  retired_server_cids.clear();
++  DisconnectEattByPeer();
++  EXPECT_EQ(retired_server_cids, connected_cids_);
++}
++
++TEST_F(EattTest, LocalDisconnectRetiresEachServerBearerAfterRemoval) {
++  ConnectDeviceEattSupported(3);
++  retired_server_cids.clear();
++  DisconnectEattDevice(connected_cids_);
++  EXPECT_EQ(retired_server_cids, connected_cids_);
++}
++
+ }  // namespace
+diff --git a/system/stack/test/gatt/gatt_sr_test.cc b/system/stack/test/gatt/gatt_sr_test.cc
+index a3f7f9377edaefd9185e58c31e799d42e5474041..44aa3561aa01ac610de5239bfb2d6f32a0c0de8f 100644
+--- a/system/stack/test/gatt/gatt_sr_test.cc
++++ b/system/stack/test/gatt/gatt_sr_test.cc
+@@ -83,9 +83,13 @@ tGATT_STATUS gatts_db_read_attr_value_by_type(tGATT_TCB& /*tcb*/, uint16_t /*cid
+ }
+ void gatt_set_ch_state(tGATT_TCB* /*p_tcb*/, tGATT_CH_STATE /*ch_state*/) {}
+ Uuid* gatts_get_service_uuid(tGATT_SVC_DB* /*p_db*/) { return nullptr; }
+-tGATT_STATUS GATTS_HandleValueIndication(uint16_t /*conn_id*/, uint16_t /*attr_handle*/,
+-                                         uint16_t /*val_len*/, uint8_t* /*p_val*/) {
+-  return GATT_SUCCESS;
++// This isolated server unit does not provide a real attribute database. The
++// complete GATT target covers the production notification permission check.
++tGATT_STATUS gatts_notify_attr_perm_check(tGATT_SVC_DB* /*p_db*/, uint16_t /*handle*/,
++                                          tGATT_SEC_FLAG /*flags*/, uint8_t /*key_size*/,
++                                          bool* needs_mitm) {
++  *needs_mitm = false;
++  return GATT_ERROR;
+ }
+ tGATT_STATUS gatts_read_attr_perm_check(tGATT_SVC_DB* /*p_db*/, bool /*is_long*/,
+                                         uint16_t /*handle*/, tGATT_SEC_FLAG /*sec_flag*/,
+@@ -111,60 +115,66 @@ void gatt_update_app_use_link_flag(tGATT_IF /*gatt_if*/, tGATT_TCB* /*p_tcb*/, b
+                                    bool /*check_acl_link*/) {}
+ bluetooth::common::MessageLoopThread* get_main_thread() { return nullptr; }
+ 
+-MockFunction<void(tCONN_ID, uint32_t, const RawAddress&, uint16_t, uint16_t, bool)>
+-        mock_read_characteristic_cb;
++struct RequestCallbackMocks {
++  MockFunction<void(tCONN_ID, uint32_t, const RawAddress&, uint16_t, uint16_t, bool)>
++          mock_read_characteristic_cb;
++  MockFunction<void(tCONN_ID, uint32_t, const RawAddress&, uint16_t, uint16_t, bool)>
++          mock_read_descriptor_cb;
++  MockFunction<void(tCONN_ID, uint32_t, const RawAddress&, uint16_t, uint16_t, bool, bool, uint8_t*,
++                    uint16_t)>
++          mock_write_characteristic_cb;
++  MockFunction<void(tCONN_ID, uint32_t, const RawAddress&, uint16_t, uint16_t, bool, bool, uint8_t*,
++                    uint16_t)>
++          mock_write_descriptor_cb;
++  MockFunction<void(tCONN_ID, uint32_t, const RawAddress&, tGATT_EXEC_FLAG)> mock_exec_write_cb;
++  MockFunction<void(tCONN_ID, const RawAddress&, uint16_t)> mock_mtu_changed_cb;
++  MockFunction<void(tCONN_ID, uint32_t, const RawAddress&)> mock_conf_cb;
++};
++std::unique_ptr<RequestCallbackMocks> request_callbacks;
++
+ static void ApplicationReadCharacteristicCallback(tCONN_ID conn_id, uint32_t trans_id,
+                                                   const RawAddress& remote_bda, uint16_t handle,
+                                                   uint16_t offset, bool is_long) {
+-  mock_read_characteristic_cb.Call(conn_id, trans_id, remote_bda, handle, offset, is_long);
++  request_callbacks->mock_read_characteristic_cb.Call(conn_id, trans_id, remote_bda, handle, offset,
++                                                      is_long);
+ }
+ 
+-MockFunction<void(tCONN_ID, uint32_t, const RawAddress&, uint16_t, uint16_t, bool)>
+-        mock_read_descriptor_cb;
+ static void ApplicationReadDescriptorCallback(tCONN_ID conn_id, uint32_t trans_id,
+                                               const RawAddress& remote_bda, uint16_t handle,
+                                               uint16_t offset, bool is_long) {
+-  mock_read_descriptor_cb.Call(conn_id, trans_id, remote_bda, handle, offset, is_long);
++  request_callbacks->mock_read_descriptor_cb.Call(conn_id, trans_id, remote_bda, handle, offset,
++                                                  is_long);
+ }
+ 
+-MockFunction<void(tCONN_ID, uint32_t, const RawAddress&, uint16_t, uint16_t, bool, bool, uint8_t*,
+-                  uint16_t)>
+-        mock_write_characteristic_cb;
+ static void ApplicationWriteCharacteristicCallback(tCONN_ID conn_id, uint32_t trans_id,
+                                                    const RawAddress& remote_bda, uint16_t handle,
+                                                    uint16_t offset, bool need_rsp, bool is_prep,
+                                                    uint8_t* value, uint16_t len) {
+-  mock_write_characteristic_cb.Call(conn_id, trans_id, remote_bda, handle, offset, need_rsp,
+-                                    is_prep, value, len);
++  request_callbacks->mock_write_characteristic_cb.Call(conn_id, trans_id, remote_bda, handle,
++                                                       offset, need_rsp, is_prep, value, len);
+ }
+ 
+-MockFunction<void(tCONN_ID, uint32_t, const RawAddress&, uint16_t, uint16_t, bool, bool, uint8_t*,
+-                  uint16_t)>
+-        mock_write_descriptor_cb;
+ static void ApplicationWriteDescriptorCallback(tCONN_ID conn_id, uint32_t trans_id,
+                                                const RawAddress& remote_bda, uint16_t handle,
+                                                uint16_t offset, bool need_rsp, bool is_prep,
+                                                uint8_t* value, uint16_t len) {
+-  mock_write_descriptor_cb.Call(conn_id, trans_id, remote_bda, handle, offset, need_rsp, is_prep,
+-                                value, len);
++  request_callbacks->mock_write_descriptor_cb.Call(conn_id, trans_id, remote_bda, handle, offset,
++                                                   need_rsp, is_prep, value, len);
+ }
+ 
+-MockFunction<void(tCONN_ID, uint32_t, const RawAddress&, tGATT_EXEC_FLAG)> mock_exec_write_cb;
+ static void ApplicationExecWriteCallback(tCONN_ID conn_id, uint32_t trans_id,
+                                          const RawAddress& remote_bda, tGATT_EXEC_FLAG exec_write) {
+-  mock_exec_write_cb.Call(conn_id, trans_id, remote_bda, exec_write);
++  request_callbacks->mock_exec_write_cb.Call(conn_id, trans_id, remote_bda, exec_write);
+ }
+ 
+-MockFunction<void(tCONN_ID, const RawAddress&, uint16_t)> mock_mtu_changed_cb;
+ static void ApplicationMtuChangedCallback(tCONN_ID conn_id, const RawAddress& remote_bda,
+                                           uint16_t mtu) {
+-  mock_mtu_changed_cb.Call(conn_id, remote_bda, mtu);
++  request_callbacks->mock_mtu_changed_cb.Call(conn_id, remote_bda, mtu);
+ }
+ 
+-MockFunction<void(tCONN_ID, uint32_t, const RawAddress&)> mock_conf_cb;
+ static void ApplicationConfCallback(tCONN_ID conn_id, uint32_t trans_id,
+                                     const RawAddress& remote_bda) {
+-  mock_conf_cb.Call(conn_id, trans_id, remote_bda);
++  request_callbacks->mock_conf_cb.Call(conn_id, trans_id, remote_bda);
+ }
+ 
+ static stack::tGATT_REQ_CBACK ApplicationRequestCallback = {
+@@ -193,8 +203,11 @@ bt_gatt_db_attribute_type_t kGattCharacteristicType = BTGATT_DB_CHARACTERISTIC;
+ class GattSrTest : public ::testing::Test {
+ protected:
+   void SetUp() override {
+-    memset(&gatt_cb.tcb[0], 0, sizeof(gatt_cb.tcb[0]));
+-    memset(&el_, 0, sizeof(el_));
++    request_callbacks = std::make_unique<RequestCallbackMocks>();
++    gatt_cb.tcb[0] = tGATT_TCB{};
++    gatt_cb.tcb[0].server_generation = gatt_server_next_generation();
++    el_ = {};
++    el_.server_generation = gatt_server_next_generation();
+ 
+     gatt_cb.tcb[0].trans_id = 0x12345677;
+     gatt_cb.tcb[0].att_lcid = L2CAP_ATT_CID;
+@@ -206,6 +219,7 @@ protected:
+     tGATT_REG* p_reg = gatt_cb.cl_rcb_map[el_.gatt_if].get();
+     p_reg->in_use = true;
+     p_reg->gatt_if = el_.gatt_if;
++    p_reg->server_generation = gatt_server_next_generation();
+     p_reg->app_cb.p_req_cb = &ApplicationRequestCallback;
+ 
+     test_state_ = TestMutables();
+@@ -215,6 +229,7 @@ protected:
+     gatt_cb.cl_rcb_map.erase(el_.gatt_if);
+ 
+     gatt_cb.tcb[0] = {};
++    request_callbacks.reset();
+   }
+ 
+   tGATT_TCB& tcb_ = gatt_cb.tcb[0];
+@@ -225,7 +240,7 @@ protected:
+ class GattSrRobustCachingTest : public ::testing::Test {
+ protected:
+   void SetUp() override {
+-    memset(&tcb_, 0, sizeof(tcb_));
++    tcb_ = tGATT_TCB{};
+ 
+     default_length_ = 2;
+     memset(default_data_, 0, sizeof(default_data_));
+@@ -258,14 +273,15 @@ TEST_F(GattSrTest, gatts_process_write_req_request_prepare_write_typical) {
+   uint8_t p_data[2] = {0x34, 0x12};
+   uint16_t length = static_cast<uint16_t>(sizeof(p_data) / sizeof(p_data[0]));
+ 
+-  EXPECT_CALL(mock_write_characteristic_cb, Call(el_.gatt_if, 0x12345678u, testing::_, kHandle,
+-                                                 0x1234, testing::_, true, testing::_, 0));
++  EXPECT_CALL(request_callbacks->mock_write_characteristic_cb,
++              Call(el_.gatt_if, 0x12345678u, testing::_, kHandle, 0x1234, testing::_, true,
++                   testing::_, 0));
+ 
+   gatts_process_write_req(tcb_, L2CAP_ATT_CID, el_, kHandle, GATT_REQ_PREPARE_WRITE, length, p_data,
+                           kGattCharacteristicType);
+ 
+   ASSERT_EQ(test_state_.gatts_write_attr_perm_check.access_count_, 1);
+-  Mock::VerifyAndClearExpectations(&mock_write_characteristic_cb);
++  Mock::VerifyAndClearExpectations(&request_callbacks->mock_write_characteristic_cb);
+ }
+ 
+ TEST_F(GattSrTest, gatts_process_write_req_signed_command_write_no_data) {
+@@ -291,14 +307,15 @@ TEST_F(GattSrTest, gatts_process_write_req_signed_command_write_typical) {
+                                                       0xdd, 0xee, 0xff, 0x01};
+   uint16_t length = static_cast<uint16_t>(sizeof(p_data) / sizeof(p_data[0]));
+ 
+-  EXPECT_CALL(mock_write_characteristic_cb, Call(el_.gatt_if, 0x12345678u, testing::_, kHandle, 0x0,
+-                                                 false, false, testing::_, kDataLength));
++  EXPECT_CALL(request_callbacks->mock_write_characteristic_cb,
++              Call(el_.gatt_if, 0x12345678u, testing::_, kHandle, 0x0, false, false, testing::_,
++                   kDataLength));
+ 
+   gatts_process_write_req(tcb_, L2CAP_ATT_CID, el_, kHandle, GATT_SIGN_CMD_WRITE, length, p_data,
+                           kGattCharacteristicType);
+ 
+   ASSERT_EQ(test_state_.gatts_write_attr_perm_check.access_count_, 1);
+-  Mock::VerifyAndClearExpectations(&mock_write_characteristic_cb);
++  Mock::VerifyAndClearExpectations(&request_callbacks->mock_write_characteristic_cb);
+ }
+ 
+ TEST_F(GattSrTest, gatts_process_write_req_command_write_no_data) {
+@@ -322,14 +339,15 @@ TEST_F(GattSrTest, gatts_process_write_req_command_write_typical) {
+                         0x99, 0xaa, 0xbb, 0xcc, 0xdd, 0xee, 0xff, 0x01};
+   uint16_t length = static_cast<uint16_t>(sizeof(p_data) / sizeof(p_data[0]));
+ 
+-  EXPECT_CALL(mock_write_characteristic_cb, Call(el_.gatt_if, 0x12345678u, testing::_, kHandle, 0x0,
+-                                                 false, false, testing::_, length));
++  EXPECT_CALL(request_callbacks->mock_write_characteristic_cb,
++              Call(el_.gatt_if, 0x12345678u, testing::_, kHandle, 0x0, false, false, testing::_,
++                   length));
+ 
+   gatts_process_write_req(tcb_, L2CAP_ATT_CID, el_, kHandle, GATT_CMD_WRITE, length, p_data,
+                           kGattCharacteristicType);
+ 
+   ASSERT_EQ(test_state_.gatts_write_attr_perm_check.access_count_, 1);
+-  Mock::VerifyAndClearExpectations(&mock_write_characteristic_cb);
++  Mock::VerifyAndClearExpectations(&request_callbacks->mock_write_characteristic_cb);
+ }
+ 
+ TEST_F(GattSrTest, gatts_process_write_req_request_write_no_data) {
+@@ -353,14 +371,15 @@ TEST_F(GattSrTest, gatts_process_write_req_request_write_typical) {
+                         0x99, 0xaa, 0xbb, 0xcc, 0xdd, 0xee, 0xff, 0x01};
+   uint16_t length = static_cast<uint16_t>(sizeof(p_data) / sizeof(p_data[0]));
+ 
+-  EXPECT_CALL(mock_write_characteristic_cb, Call(el_.gatt_if, 0x12345678u, testing::_, kHandle, 0x0,
+-                                                 true, false, testing::_, length));
++  EXPECT_CALL(request_callbacks->mock_write_characteristic_cb,
++              Call(el_.gatt_if, 0x12345678u, testing::_, kHandle, 0x0, true, false, testing::_,
++                   length));
+ 
+   gatts_process_write_req(tcb_, L2CAP_ATT_CID, el_, kHandle, GATT_REQ_WRITE, length, p_data,
+                           kGattCharacteristicType);
+ 
+   ASSERT_EQ(test_state_.gatts_write_attr_perm_check.access_count_, 1);
+-  Mock::VerifyAndClearExpectations(&mock_write_characteristic_cb);
++  Mock::VerifyAndClearExpectations(&request_callbacks->mock_write_characteristic_cb);
+ }
+ 
+ TEST_F(GattSrRobustCachingTest, gatts_process_db_out_of_sync_for_gatt_req_read_by_grp_type) {
+diff --git a/system/stack/test/gatt/stack_gatt_test.cc b/system/stack/test/gatt/stack_gatt_test.cc
+index a66ff8cbd9aea7a9f651696e7eda09855dc9cae1..5e34fd0607132dbd827dfbec6cfa1e91cfdea218 100644
+--- a/system/stack/test/gatt/stack_gatt_test.cc
++++ b/system/stack/test/gatt/stack_gatt_test.cc
+@@ -25,8 +25,10 @@
+ #include <cstddef>
+ #include <cstdint>
+ #include <format>
++#include <functional>
+ #include <memory>
+ #include <string>
++#include <utility>
+ 
+ #include "gd/os/rand.h"
+ #include "osi/include/allocator.h"
+@@ -35,7 +37,11 @@
+ #include "stack/include/gatt_api.h"
+ #include "stack/include/l2cap_types.h"
+ #include "stack/include/stack_app.h"
++#include "stack/mock/mock_stack_btm_dev.h"
++#include "stack/mock/mock_stack_btm_sec.h"
++#include "stack/mock/mock_stack_l2cap_interface.h"
+ #include "stack/mock/mock_stack_sdp_legacy_api.h"
++#include "stack/mock/mock_stack_security_client_interface.h"
+ 
+ #define TEST_BT com::android::bluetooth::flags
+ 
+@@ -54,6 +60,7 @@ class StackGattTest : public ::testing::Test {
+ protected:
+   void SetUp() override {
+     test::mock::stack_sdp_legacy::api_.SDP_CreateRecord = []() { return uint32_t(0x10000); };
++    test::mock::stack_sdp_legacy::api_.SDP_DeleteRecord = [](uint32_t) { return true; };
+     test::mock::stack_sdp_legacy::api_.SDP_AddServiceClassIdList =
+             [](uint32_t /*handle*/, uint16_t /*num_services*/, uint16_t* /*p_service_uuids*/) {
+               return true;
+@@ -330,3 +337,426 @@ TEST_F(StackGattTest, attp_build_value_cmd_read_by_type_test_long_data) {
+                                                                  offset_0, data_size, data);
+   ASSERT_EQ(ret, nullptr);
+ }
++
++// Real GATT API/database/queues/ACK processing, with only security-controller
++// and L2CAP boundaries substituted inside this native test process.
++class GattServerSecurityTest : public StackGattTest {
++protected:
++  struct Waiter {
++    tBTM_SEC_CALLBACK* callback;
++    void* reference;
++    tBT_TRANSPORT transport;
++  };
++  static GattServerSecurityTest* active;
++  static void Sent(tCONN_ID, tGATT_STATUS status) {
++    active->completions.push_back(status);
++    auto callback = std::exchange(active->on_complete, {});
++    if (callback) {
++      callback();
++    }
++  }
++
++  void SetUp() override {
++    StackGattTest::SetUp();
++    active = this;
++    com_android_bluetooth_flags_reset_flags();
++    set_com_android_bluetooth_flags_force_encryption_post_successful_pairing(true);
++    set_com_android_bluetooth_flags_gatt_offload_api(false);
++    set_security_client_interface(security);
++    bluetooth::testing::stack::l2cap::set_interface(&transport);
++    ON_CALL(transport, L2CA_RegisterFixedChannel).WillByDefault(::testing::Return(true));
++    ON_CALL(transport, L2CA_RegisterWithSecurity).WillByDefault(::testing::ReturnArg<0>());
++    ON_CALL(transport, L2CA_RegisterLECoc).WillByDefault(::testing::ReturnArg<0>());
++    ON_CALL(security, BTM_IsEncrypted)
++            .WillByDefault(
++                    ::testing::Invoke([&](const RawAddress&, tBT_TRANSPORT) { return encrypted; }));
++    ON_CALL(security, BTM_IsBonded).WillByDefault(::testing::Return(true));
++    ON_CALL(security, BTM_BleReadSecKeySize)
++            .WillByDefault(::testing::Invoke([&](const RawAddress&) { return key_size; }));
++    test::mock::stack_btm_sec::btm_is_link_key_authed.body = [&](const RawAddress&, tBT_TRANSPORT) {
++      return authenticated;
++    };
++    test::mock::stack_btm_sec::btm_set_server_encryption.body =
++            [&](const RawAddress&, tBT_TRANSPORT mode, tBTM_SEC_CALLBACK* callback, void* reference,
++                tBTM_BLE_SEC_ACT action) {
++              waits.push_back({callback, reference, mode});
++              last_action = action;
++              return security_result;
++            };
++    test::mock::stack_btm_dev::btm_get_dev.body = [&](const RawAddress&) { return &classic; };
++    ON_CALL(transport, L2CA_SendFixedChnlData)
++            .WillByDefault(::testing::Invoke([&](uint16_t, const RawAddress&, BT_HDR* packet) {
++              const auto* bytes = reinterpret_cast<const uint8_t*>(packet + 1) + packet->offset;
++              packets.emplace_back(bytes, bytes + packet->len);
++              osi_free(packet);
++              auto callback = std::exchange(on_send, {});
++              if (callback) {
++                callback();
++              }
++              return transmit_result;
++            }));
++    gatt_init();
++    stack::tGATT_CBACK callbacks{};
++    callbacks.p_server_send_cb = Sent;
++    app = stack::appRegister(service_uuid, "server-security-test", &callbacks, false);
++    ASSERT_NE(app, stack::GATT_IF_INVALID);
++    AddService(GATT_PERM_READ_ENCRYPTED);
++    connection = gatt_allocate_tcb_by_bdaddr(peer, BT_TRANSPORT_LE);
++    ASSERT_NE(connection, nullptr);
++    connection->ch_state = GATT_CH_OPEN;
++    connection->att_lcid = L2CAP_ATT_CID;
++    connection->payload_size = 64;
++    connection->is_robust_cache_change_aware = true;
++    conn_id = gatt_create_conn_id(connection->tcb_idx, app);
++    classic.hci_handle = 0x1234;
++  }
++
++  void TearDown() override {
++    gatt_free();
++    test::mock::stack_btm_sec::btm_is_link_key_authed = {};
++    test::mock::stack_btm_sec::btm_set_server_encryption = {};
++    test::mock::stack_btm_dev::btm_get_dev = {};
++    reset_mock_security_client_interface();
++    bluetooth::testing::stack::l2cap::reset_interface();
++    com_android_bluetooth_flags_reset_flags();
++    active = nullptr;
++    StackGattTest::TearDown();
++  }
++
++  void AddService(tGATT_PERM permissions) {
++    btgatt_db_element_t database[2]{};
++    database[0].type = BTGATT_DB_PRIMARY_SERVICE;
++    database[0].uuid = service_uuid;
++    database[1].type = BTGATT_DB_CHARACTERISTIC;
++    database[1].uuid = bluetooth::Uuid::From16Bit(0xfff1);
++    database[1].properties = GATT_CHAR_PROP_BIT_NOTIFY | GATT_CHAR_PROP_BIT_INDICATE;
++    database[1].permissions = permissions;
++    ASSERT_EQ(GATTS_AddService(app, database, 2), GATT_SERVICE_STARTED);
++    service_handle = database[0].attribute_handle;
++    value_handle = database[1].attribute_handle;
++  }
++
++  void ReplaceService(tGATT_PERM permissions) {
++    auto uuid = service_uuid;
++    ASSERT_TRUE(GATTS_DeleteService(app, &uuid, service_handle));
++    AddService(permissions);
++    connection->is_robust_cache_change_aware = true;
++  }
++
++  tGATT_STATUS Notify() {
++    uint8_t bytes[] = {0x12, 0x34};
++    return GATTS_HandleValueNotification(conn_id, value_handle, sizeof(bytes), bytes);
++  }
++  tGATT_STATUS Indicate() {
++    uint8_t bytes[] = {0x56};
++    return GATTS_HandleValueIndication(conn_id, value_handle, sizeof(bytes), bytes);
++  }
++  void Complete(size_t index, tBTM_STATUS result) {
++    const auto waiter = waits.at(index);
++    waiter.callback(peer, waiter.transport, waiter.reference, result);
++  }
++  void Ack() {
++    gatt_server_handle_client_req(*connection, L2CAP_ATT_CID, GATT_HANDLE_VALUE_CONF, 0, nullptr);
++  }
++
++  const RawAddress peer{"11:22:33:44:55:66"};
++  const bluetooth::Uuid service_uuid = bluetooth::Uuid::From16Bit(0xfff0);
++  ::testing::NiceMock<MockSecurityClientInterface> security;
++  ::testing::NiceMock<bluetooth::testing::stack::l2cap::Mock> transport;
++  BtmDevice classic{};
++  tGATT_IF app{};
++  tGATT_TCB* connection{};
++  tCONN_ID conn_id{};
++  uint16_t service_handle{}, value_handle{};
++  bool encrypted = false, authenticated = false;
++  uint8_t key_size = 16;
++  tBTM_STATUS security_result = tBTM_STATUS::BTM_CMD_STARTED;
++  tBTM_BLE_SEC_ACT last_action = BTM_BLE_SEC_NONE;
++  tL2CAP_DW_RESULT transmit_result = tL2CAP_DW_RESULT::SUCCESS;
++  std::function<void()> on_send, on_complete;
++  std::vector<Waiter> waits;
++  std::vector<tGATT_STATUS> completions;
++  std::vector<std::vector<uint8_t>> packets;
++};
++GattServerSecurityTest* GattServerSecurityTest::active = nullptr;
++
++TEST_F(GattServerSecurityTest, EncryptionFailureNeverSendsAndCompletesOnce) {
++  ASSERT_EQ(Notify(), GATT_PENDING);
++  ASSERT_EQ(waits.size(), 1u);
++  EXPECT_TRUE(packets.empty());
++  Complete(0, tBTM_STATUS::BTM_FAILED_ON_SECURITY);
++  ASSERT_EQ(completions.size(), 1u);
++  EXPECT_NE(completions[0], GATT_SUCCESS);
++  Complete(0, tBTM_STATUS::BTM_SUCCESS);
++  EXPECT_EQ(completions.size(), 1u);
++  EXPECT_TRUE(packets.empty());
++  EXPECT_TRUE(connection->pending_server_security_q.empty());
++}
++
++TEST_F(GattServerSecurityTest, ImmediateFailureIgnoresItsLatePostedCallback) {
++  security_result = tBTM_STATUS::BTM_WRONG_MODE;
++  ASSERT_EQ(Notify(), GATT_PENDING);
++  ASSERT_EQ(completions.size(), 1u);
++  EXPECT_NE(completions[0], GATT_SUCCESS);
++  Complete(0, tBTM_STATUS::BTM_WRONG_MODE);
++  EXPECT_EQ(completions.size(), 1u);
++  EXPECT_TRUE(connection->pending_server_security_q.empty());
++  EXPECT_TRUE(packets.empty());
++}
++
++TEST_F(GattServerSecurityTest, ImmediateSuccessStillRechecksActualPermissions) {
++  ReplaceService(GATT_PERM_READ_ENC_MITM);
++  encrypted = true;
++  security_result = tBTM_STATUS::BTM_SUCCESS;
++  ASSERT_EQ(Notify(), GATT_PENDING);
++  EXPECT_EQ(last_action, BTM_BLE_SEC_ENCRYPT_MITM);
++  Complete(0, tBTM_STATUS::BTM_SUCCESS);
++  ASSERT_EQ(completions.size(), 1u);
++  EXPECT_EQ(completions[0], GATT_INSUF_AUTHENTICATION);
++  EXPECT_TRUE(packets.empty());
++  EXPECT_TRUE(connection->pending_server_security_q.empty());
++}
++
++TEST_F(GattServerSecurityTest, EncryptionResumeUsesOwnedCopyOfCallerBuffer) {
++  uint8_t bytes[] = {0x12, 0x34};
++  ASSERT_EQ(GATTS_HandleValueNotification(conn_id, value_handle, sizeof(bytes), bytes),
++            GATT_PENDING);
++  bytes[0] = bytes[1] = 0xff;
++  EXPECT_EQ(last_action, BTM_BLE_SEC_ENCRYPT);
++  encrypted = true;
++  Complete(0, tBTM_STATUS::BTM_SUCCESS);
++  ASSERT_EQ(packets.size(), 1u);
++  ASSERT_GE(packets[0].size(), 5u);
++  EXPECT_EQ(packets[0][3], 0x12);
++  EXPECT_EQ(packets[0][4], 0x34);
++  ASSERT_EQ(completions.size(), 1u);
++  EXPECT_EQ(completions[0], GATT_SUCCESS);
++}
++
++TEST_F(GattServerSecurityTest, InsufficientKeySizeDoesNotStartEncryptionOrSend) {
++  ReplaceService(GATT_PERM_READ_ENCRYPTED | (10u << 12));
++  encrypted = true;
++  key_size = 7;
++  ASSERT_EQ(Notify(), GATT_PENDING);
++  ASSERT_EQ(completions.size(), 1u);
++  EXPECT_EQ(completions[0], GATT_INSUF_KEY_SIZE);
++  EXPECT_TRUE(waits.empty());
++  EXPECT_TRUE(packets.empty());
++}
++
++TEST_F(GattServerSecurityTest, UnknownAndShortClassicMeasurementAreDenied) {
++  ReplaceService(GATT_PERM_READ_ENCRYPTED | (10u << 12));
++  connection->transport = BT_TRANSPORT_BR_EDR;
++  encrypted = true;
++  classic.sec_rec.enc_key_size = 0;
++  ASSERT_EQ(Notify(), GATT_PENDING);
++  ASSERT_EQ(completions.back(), GATT_INSUF_KEY_SIZE);
++  classic.sec_rec.enc_key_size = 7;
++  ASSERT_EQ(Notify(), GATT_PENDING);
++  EXPECT_EQ(completions.back(), GATT_INSUF_KEY_SIZE);
++  EXPECT_TRUE(packets.empty());
++}
++
++TEST_F(GattServerSecurityTest, NotifyOnlyAttributeDoesNotRequireReadPermission) {
++  ReplaceService(0);
++  ASSERT_EQ(Notify(), GATT_PENDING);
++  ASSERT_EQ(completions.size(), 1u);
++  EXPECT_EQ(completions[0], GATT_SUCCESS);
++  EXPECT_EQ(packets.size(), 1u);
++  EXPECT_TRUE(waits.empty());
++}
++
++TEST_F(GattServerSecurityTest, LegacyNativeCallerKeepsImmediateStatusContract) {
++  auto* registration = gatt_get_regcb(app);
++  registration->app_cb.p_server_send_cb = nullptr;
++  EXPECT_EQ(Notify(), GATT_INSUF_ENCRYPTION);
++  EXPECT_TRUE(waits.empty());
++  encrypted = true;
++  EXPECT_EQ(Notify(), GATT_SUCCESS);
++  EXPECT_EQ(packets.size(), 1u);
++  EXPECT_TRUE(completions.empty());
++}
++
++TEST_F(GattServerSecurityTest, ServiceStopAndHandleReuseCannotResumeOldPayload) {
++  ASSERT_EQ(Notify(), GATT_PENDING);
++  const uint16_t old_handle = value_handle;
++  ReplaceService(GATT_PERM_READ_ENCRYPTED);
++  ASSERT_EQ(value_handle, old_handle);
++  ASSERT_EQ(completions.size(), 1u);
++  EXPECT_NE(completions[0], GATT_SUCCESS);
++  ASSERT_EQ(Notify(), GATT_PENDING);
++  ASSERT_EQ(waits.size(), 2u);
++  Complete(0, tBTM_STATUS::BTM_SUCCESS);
++  EXPECT_TRUE(packets.empty());
++  EXPECT_EQ(completions.size(), 1u);
++  encrypted = true;
++  Complete(1, tBTM_STATUS::BTM_SUCCESS);
++  EXPECT_EQ(packets.size(), 1u);
++  EXPECT_EQ(completions.size(), 2u);
++}
++
++TEST_F(GattServerSecurityTest, DisconnectAndSlotReuseIgnoreOldSecurityCompletion) {
++  ASSERT_EQ(Notify(), GATT_PENDING);
++  const auto old_generation = connection->server_generation;
++  gatt_cleanup_upon_disc(peer, GATT_CONN_TERMINATE_LOCAL_HOST, BT_TRANSPORT_LE);
++  connection = gatt_allocate_tcb_by_bdaddr(peer, BT_TRANSPORT_LE);
++  ASSERT_NE(connection, nullptr);
++  ASSERT_NE(connection->server_generation, old_generation);
++  connection->ch_state = GATT_CH_OPEN;
++  connection->payload_size = 64;
++  connection->att_lcid = L2CAP_ATT_CID;
++  conn_id = gatt_create_conn_id(connection->tcb_idx, app);
++  ASSERT_EQ(Notify(), GATT_PENDING);
++  const auto completed = completions.size();
++  Complete(0, tBTM_STATUS::BTM_SUCCESS);
++  EXPECT_EQ(completions.size(), completed);
++  EXPECT_TRUE(packets.empty());
++  encrypted = true;
++  Complete(1, tBTM_STATUS::BTM_SUCCESS);
++  EXPECT_EQ(packets.size(), 1u);
++}
++
++TEST_F(GattServerSecurityTest, CongestedIndicationWaitsForOneRealAcknowledgement) {
++  ReplaceService(0);
++  transmit_result = tL2CAP_DW_RESULT::CONGESTED;
++  ASSERT_EQ(Indicate(), GATT_PENDING);
++  EXPECT_TRUE(completions.empty());
++  ASSERT_EQ(connection->server_indications.size(), 1u);
++  Ack();
++  ASSERT_EQ(completions.size(), 1u);
++  EXPECT_EQ(completions[0], GATT_SUCCESS);
++  Ack();
++  EXPECT_EQ(completions.size(), 1u);
++}
++
++TEST_F(GattServerSecurityTest, StoppedInflightIndicationKeepsBearerUntilAck) {
++  ReplaceService(0);
++  ASSERT_EQ(Indicate(), GATT_PENDING);
++  const auto old_handle = value_handle;
++  ReplaceService(0);
++  ASSERT_EQ(old_handle, value_handle);
++  ASSERT_EQ(completions.size(), 1u);
++  EXPECT_NE(completions[0], GATT_SUCCESS);
++  ASSERT_EQ(Indicate(), GATT_PENDING);
++  ASSERT_EQ(packets.size(), 1u);
++  Ack();
++  ASSERT_EQ(packets.size(), 2u);
++  EXPECT_EQ(completions.size(), 1u);
++  Ack();
++  ASSERT_EQ(completions.size(), 2u);
++  EXPECT_EQ(completions.back(), GATT_SUCCESS);
++}
++
++TEST_F(GattServerSecurityTest, SharedWaitsHaveIndependentTerminalCompletions) {
++  ASSERT_EQ(Notify(), GATT_PENDING);
++  ASSERT_EQ(Notify(), GATT_PENDING);
++  ASSERT_EQ(waits.size(), 1u);
++  encrypted = true;
++  Complete(0, tBTM_STATUS::BTM_SUCCESS);
++  EXPECT_EQ(packets.size(), 2u);
++  ASSERT_EQ(completions.size(), 2u);
++  EXPECT_EQ(completions[0], GATT_SUCCESS);
++  EXPECT_EQ(completions[1], GATT_SUCCESS);
++}
++
++TEST_F(GattServerSecurityTest, UnknownMeasuredSizeCannotAuthorizeProtectedValues) {
++  encrypted = true;
++  key_size = 0;
++  ASSERT_EQ(Notify(), GATT_PENDING);
++  ASSERT_EQ(completions.size(), 1u);
++  EXPECT_EQ(completions.back(), GATT_INSUF_KEY_SIZE);
++  connection->transport = BT_TRANSPORT_BR_EDR;
++  classic.sec_rec.enc_key_size = 0;
++  ASSERT_EQ(Notify(), GATT_PENDING);
++  ASSERT_EQ(completions.size(), 2u);
++  EXPECT_EQ(completions.back(), GATT_INSUF_KEY_SIZE);
++  EXPECT_TRUE(packets.empty());
++  EXPECT_TRUE(waits.empty());
++}
++
++TEST_F(GattServerSecurityTest, AppRemovalRetiresPendingSends) {
++  ASSERT_EQ(Notify(), GATT_PENDING);
++  ASSERT_EQ(waits.size(), 1u);
++  stack::appDeregister(app);
++  encrypted = true;
++  Complete(0, tBTM_STATUS::BTM_SUCCESS);
++  EXPECT_TRUE(completions.empty());
++  EXPECT_TRUE(packets.empty());
++  EXPECT_TRUE(connection->pending_server_security_q.empty());
++  EXPECT_EQ(connection->server_security_request, 0u);
++}
++
++TEST_F(GattServerSecurityTest, FailedTransportReleasesBearerAndCompletesOnce) {
++  encrypted = true;
++  transmit_result = tL2CAP_DW_RESULT::FAILED;
++  ASSERT_EQ(Indicate(), GATT_PENDING);
++  ASSERT_EQ(completions.size(), 1u);
++  EXPECT_EQ(completions.back(), GATT_INTERNAL_ERROR);
++  EXPECT_TRUE(connection->server_indications.empty());
++  transmit_result = tL2CAP_DW_RESULT::SUCCESS;
++  ASSERT_EQ(Indicate(), GATT_PENDING);
++  ASSERT_EQ(packets.size(), 2u);
++  EXPECT_EQ(completions.size(), 1u);
++  Ack();
++  ASSERT_EQ(completions.size(), 2u);
++  EXPECT_EQ(completions.back(), GATT_SUCCESS);
++}
++
++TEST_F(GattServerSecurityTest, StopDuringNotificationDispatchDoesNotBlockLaterSend) {
++  encrypted = true;
++  on_send = [&] { GATTS_StopService(service_handle); };
++  ASSERT_EQ(Notify(), GATT_PENDING);
++  ASSERT_EQ(completions.size(), 1u);
++  EXPECT_EQ(completions.back(), GATT_ERROR);
++  EXPECT_FALSE(connection->server_notification);
++  ReplaceService(GATT_PERM_READ_ENCRYPTED);
++  ASSERT_EQ(Notify(), GATT_PENDING);
++  ASSERT_EQ(completions.size(), 2u);
++  EXPECT_EQ(completions.back(), GATT_SUCCESS);
++  EXPECT_EQ(packets.size(), 2u);
++}
++
++TEST_F(GattServerSecurityTest, StopDuringIndicationDispatchPreservesAckAndTimer) {
++  encrypted = true;
++  EXPECT_FALSE(alarm_is_scheduled(connection->conf_timer));
++  on_send = [&] { GATTS_StopService(service_handle); };
++  ASSERT_EQ(Indicate(), GATT_PENDING);
++  ASSERT_EQ(completions.size(), 1u);
++  EXPECT_EQ(completions.back(), GATT_ERROR);
++  EXPECT_TRUE(alarm_is_scheduled(connection->conf_timer));
++  ReplaceService(GATT_PERM_READ_ENCRYPTED);
++  ASSERT_EQ(Indicate(), GATT_PENDING);
++  EXPECT_EQ(packets.size(), 1u);
++  Ack();
++  EXPECT_EQ(packets.size(), 2u);
++  EXPECT_EQ(completions.size(), 1u);
++  Ack();
++  ASSERT_EQ(completions.size(), 2u);
++  EXPECT_EQ(completions.back(), GATT_SUCCESS);
++}
++
++TEST_F(GattServerSecurityTest, RecursiveDisconnectDoesNotRetireReusedConnection) {
++  ASSERT_EQ(Notify(), GATT_PENDING);
++  const uint64_t old_generation = connection->server_generation;
++  on_complete = [&] {
++    gatt_cleanup_upon_disc(peer, GATT_CONN_TERMINATE_LOCAL_HOST, BT_TRANSPORT_LE);
++    connection = gatt_allocate_tcb_by_bdaddr(peer, BT_TRANSPORT_LE);
++    ASSERT_NE(connection, nullptr);
++    connection->ch_state = GATT_CH_OPEN;
++    connection->att_lcid = L2CAP_ATT_CID;
++    connection->payload_size = 64;
++    connection->is_robust_cache_change_aware = true;
++    encrypted = true;
++    conn_id = gatt_create_conn_id(connection->tcb_idx, app);
++    ASSERT_EQ(Indicate(), GATT_PENDING);
++  };
++  gatt_cleanup_upon_disc(peer, GATT_CONN_TERMINATE_LOCAL_HOST, BT_TRANSPORT_LE);
++  ASSERT_NE(connection->server_generation, old_generation);
++  ASSERT_EQ(connection->server_indications.size(), 1u);
++  EXPECT_TRUE(connection->in_use);
++  ASSERT_EQ(completions.size(), 1u);
++  EXPECT_EQ(completions.back(), GATT_ERROR);
++  Ack();
++  ASSERT_EQ(completions.size(), 2u);
++  EXPECT_EQ(completions.back(), GATT_SUCCESS);
++}

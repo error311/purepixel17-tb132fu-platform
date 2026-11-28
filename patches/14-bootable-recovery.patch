@@ -59,6 +59,43 @@ index ea9535cc0abdb491d0b9ef01b89ea21de4e58cbd..0c42859c9a2401b5b69ee0562ae96564
      auto block_map_data = BlockMapData::ParseBlockMapFile(block_map_path);
      if (!CheckPathCanonical(block_map_data.path())) {
        LOG(ERROR) << "Block map " << package_path << " contains non-canonical path "
+diff --git a/install/wipe_data.cpp b/install/wipe_data.cpp
+index 0f57384a91b2d3e72980eae6ff202f0f5c9acba6..2580895db5618b3aba03526b35cd8345cbada00a 100644
+--- a/install/wipe_data.cpp
++++ b/install/wipe_data.cpp
+@@ -35,6 +35,13 @@ constexpr const char* CACHE_ROOT = "/cache";
+ constexpr const char* DATA_ROOT = "/data";
+ constexpr const char* METADATA_ROOT = "/metadata";
+ 
++static bool VolumesShareBlockDevice(const char* first, const char* second) {
++  const Volume* first_volume = volume_for_mount_point(first);
++  const Volume* second_volume = volume_for_mount_point(second);
++  return first_volume != nullptr && second_volume != nullptr && !first_volume->blk_device.empty() &&
++         first_volume->blk_device == second_volume->blk_device;
++}
++
+ static bool EraseVolume(const char* volume, RecoveryUI* ui, std::string_view new_fstype) {
+   LOG(INFO) << "Erasing volume " << volume << " with new filesystem type " << new_fstype;
+   bool is_cache = (strcmp(volume, CACHE_ROOT) == 0);
+@@ -95,10 +102,16 @@ bool WipeData(Device* device, bool keep_memtag_mode, std::string_view data_fstyp
+   if (success) {
+     success &= EraseVolume(DATA_ROOT, ui, data_fstype);
+     bool has_cache = volume_for_mount_point("/cache") != nullptr;
+-    if (has_cache) {
++    bool has_metadata = volume_for_mount_point(METADATA_ROOT) != nullptr;
++    bool cache_is_metadata =
++        has_cache && has_metadata && VolumesShareBlockDevice(CACHE_ROOT, METADATA_ROOT);
++    if (cache_is_metadata) {
++      LOG(INFO) << "Skipping duplicate /cache erase; it shares the /metadata block device";
++      ui->Print("Skipping /cache; its shared block device will be formatted as /metadata.\n");
++    } else if (has_cache) {
+       success &= EraseVolume(CACHE_ROOT, ui, data_fstype);
+     }
+-    if (volume_for_mount_point(METADATA_ROOT) != nullptr) {
++    if (has_metadata) {
+       success &= EraseVolume(METADATA_ROOT, ui, data_fstype);
+     }
+   }
 diff --git a/uncrypt/uncrypt.cpp b/uncrypt/uncrypt.cpp
 index c798e31d641d03bf20efbde6b3fcbe72783669d9..f975b1a2505816e506f504fea81bfa34291bb19a 100644
 --- a/uncrypt/uncrypt.cpp

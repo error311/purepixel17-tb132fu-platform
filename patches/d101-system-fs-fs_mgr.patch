@@ -1,0 +1,14 @@
+diff --git a/libfiemap/image_manager.cpp b/libfiemap/image_manager.cpp
+index 435f7bdf9e024492be94f1d6e1334535d6b611ac..18110b17e3461165ec7ff0a21db2bbb2d1aa0cbf 100644
+--- a/libfiemap/image_manager.cpp
++++ b/libfiemap/image_manager.cpp
+@@ -742,7 +742,8 @@ bool ImageManager::GetMappedImageDevice(const std::string& name, std::string* de
+ 
+ bool ImageManager::MapAllImages(const std::function<bool(std::set<std::string>)>& init) {
+     if (!MetadataExists(metadata_dir_)) {
+-        return true;
++        LOG(ERROR) << "Metadata directory does not exist: " << metadata_dir_;
++        return false;
+     }
+ 
+     auto metadata = OpenMetadata(metadata_dir_);

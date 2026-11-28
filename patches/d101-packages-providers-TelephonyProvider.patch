@@ -1,0 +1,218 @@
+diff --git a/src/com/android/providers/telephony/MmsProvider.java b/src/com/android/providers/telephony/MmsProvider.java
+index 769941b6649b01622289076b2cda7ebb65b509d5..71bc82548bc19867b88655e3d6c1a936d34c9cae 100644
+--- a/src/com/android/providers/telephony/MmsProvider.java
++++ b/src/com/android/providers/telephony/MmsProvider.java
+@@ -752,14 +752,14 @@ public class MmsProvider extends ContentProvider {
+             }
+         }
+ 
+-        if (table.equals(TABLE_PDU)) {
+-            if (!ProviderUtil.allowInteractingWithEntryOfSubscription(getContext(), subId,
+-                    callerUserHandle)) {
+-                TelephonyUtils.showSwitchToManagedProfileDialogIfAppropriate(getContext(), subId,
+-                        callerUid, callerPkg);
+-                return null;
+-            }
++        if (!ProviderUtil.allowInteractingWithEntryOfSubscription(
++                getContext(), subId, callerUserHandle)) {
++            TelephonyUtils.showSwitchToManagedProfileDialogIfAppropriate(
++                    getContext(), subId, callerUid, callerPkg);
++            return null;
++        }
+ 
++        if (table.equals(TABLE_PDU)) {
+             boolean addDate = !values.containsKey(Mms.DATE);
+             boolean addMsgBox = !values.containsKey(Mms.MESSAGE_BOX);
+ 
+diff --git a/src/com/android/providers/telephony/ProviderUtil.java b/src/com/android/providers/telephony/ProviderUtil.java
+index 2d46ac72c29e93bdd81a3efcfc5b16bcd0544200..f03abe44007ff69cd3ba94ae11a5c49d29d32724 100644
+--- a/src/com/android/providers/telephony/ProviderUtil.java
++++ b/src/com/android/providers/telephony/ProviderUtil.java
+@@ -253,10 +253,10 @@ public class ProviderUtil {
+                             .filter(info -> userHandle.equals(subManager
+                                             .getSubscriptionUserHandle(info.getSubscriptionId())))
+                             .collect(Collectors.toList());
+-                } else {
++                } else if (userHandle.isSystem()) {
+                     // SMS/MMS restored from another device have sub_id=-1.
+                     // To query/update/delete those messages, sub_id=-1 should be in the selection
+-                    // string.
++                    // string for the system user.
+                     SubscriptionInfo invalidSubInfo = new SubscriptionInfo.Builder()
+                             .setId(SubscriptionManager.INVALID_SUBSCRIPTION_ID)
+                             .build();
+@@ -270,11 +270,10 @@ public class ProviderUtil {
+                         .getSubscriptionInfoListAssociatedWithUser(userHandle);
+             }
+ 
+-            if ((userManager != null)
+-                    && (!userManager.isManagedProfile(userHandle.getIdentifier()))) {
++            if (userHandle.isSystem()) {
+                 // SMS/MMS restored from another device have sub_id=-1.
+                 // To query/update/delete those messages, sub_id=-1 should be in the selection
+-                // string.
++                // string for the system user.
+                 SubscriptionInfo invalidSubInfo = new SubscriptionInfo.Builder()
+                         .setId(SubscriptionManager.INVALID_SUBSCRIPTION_ID)
+                         .build();
+diff --git a/tests/src/com/android/providers/telephony/MmsProviderTest.java b/tests/src/com/android/providers/telephony/MmsProviderTest.java
+index 0a6883e1688990ac9877cfaa534b01a1e70b81f6..7e5d1f6a7d02690b2b39e525d266a7f040684cff 100644
+--- a/tests/src/com/android/providers/telephony/MmsProviderTest.java
++++ b/tests/src/com/android/providers/telephony/MmsProviderTest.java
+@@ -36,6 +36,12 @@ import android.content.res.Resources;
+ import android.database.ContentObserver;
+ import android.database.Cursor;
+ import android.net.Uri;
++import android.os.UserHandle;
++import android.os.UserManager;
++import android.telephony.SubscriptionInfo;
++import android.telephony.SubscriptionManager;
++import java.util.ArrayList;
++import java.util.List;
+ import android.provider.Telephony;
+ import android.telephony.TelephonyManager;
+ import android.test.mock.MockContentResolver;
+@@ -93,6 +99,28 @@ public class MmsProviderTest extends TestCase {
+         when(context.getPackageManager()).thenReturn(packageManager);
+         when(context.getResources()).thenReturn(resources);
+         when(resources.getString(anyInt())).thenReturn("");
++        SubscriptionManager subscriptionManager = mock(SubscriptionManager.class);
++        UserManager userManager = mock(UserManager.class);
++        when(context.getSystemServiceName(eq(SubscriptionManager.class)))
++                .thenReturn(Context.TELEPHONY_SUBSCRIPTION_SERVICE);
++        when(context.getSystemService(eq(Context.TELEPHONY_SUBSCRIPTION_SERVICE)))
++                .thenReturn(subscriptionManager);
++        when(context.getSystemServiceName(eq(UserManager.class)))
++                .thenReturn(Context.USER_SERVICE);
++        when(context.getSystemService(eq(Context.USER_SERVICE)))
++                .thenReturn(userManager);
++
++        List<SubscriptionInfo> subInfoList = new ArrayList<>();
++        SubscriptionInfo subInfo = mock(SubscriptionInfo.class);
++        when(subInfo.getSubscriptionId()).thenReturn(1);
++        subInfoList.add(subInfo);
++
++        when(subscriptionManager.getSubscriptionInfoListAssociatedWithUser(any(UserHandle.class)))
++                .thenReturn(subInfoList);
++        when(subscriptionManager.isSubscriptionAssociatedWithUser(anyInt(), any(UserHandle.class)))
++                .thenReturn(true);
++        when(userManager.isManagedProfile(anyInt())).thenReturn(false);
++
+         ReadRestrictionStatsLogger.setInstance(mock(ReadRestrictionStatsLogger.class));
+ 
+         /**
+@@ -273,4 +301,22 @@ public class MmsProviderTest extends TestCase {
+             }
+         }
+     }
++
++    @Test
++    public void testInsert_unassociatedSubId_forAddrOrPartTable_isBlocked() {
++        SubscriptionManager mockSubManager = mock(SubscriptionManager.class);
++        when(context.getSystemService(SubscriptionManager.class)).thenReturn(mockSubManager);
++        when(context.getSystemService(Context.TELEPHONY_SUBSCRIPTION_SERVICE)).thenReturn(mockSubManager);
++        when(mockSubManager.isSubscriptionAssociatedWithUser(eq(1), any(UserHandle.class)))
++                .thenReturn(false);
++
++        ContentValues values = new ContentValues();
++        values.put(Telephony.Mms.SUBSCRIPTION_ID, 1);
++        values.put(Telephony.Mms.Addr.ADDRESS, "12345");
++        values.put(Telephony.Mms.Addr.TYPE, 151);
++
++        Uri addrUri = Uri.parse("content://mms/1/addr");
++        Uri resultUri = mContentResolver.insert(addrUri, values);
++        assertNull(resultUri);
++    }
+ }
+diff --git a/tests/src/com/android/providers/telephony/ProviderUtilTest.java b/tests/src/com/android/providers/telephony/ProviderUtilTest.java
+index 4c9ed90ea18839448fd49e8849217c35c4ba8ff2..2009768f09a32e6fd9495d840c7ca78e06365d11 100644
+--- a/tests/src/com/android/providers/telephony/ProviderUtilTest.java
++++ b/tests/src/com/android/providers/telephony/ProviderUtilTest.java
+@@ -165,6 +165,87 @@ public class ProviderUtilTest {
+                 .isEqualTo(tableName + "." + "sub_id IN ('1','2','-1')");
+     }
+ 
++    @Test
++    public void getSelectionBySubIds_withTableName_withActiveSubscriptions() {
++        String tableName = "pdu";
++        SubscriptionInfo subscriptionInfo1 = new SubscriptionInfo.Builder()
++                .setId(1)
++                .setSimSlotIndex(0)
++                .build();
++        List<SubscriptionInfo> subscriptionInfoList = new ArrayList<>();
++
++        SubscriptionInfo subscriptionInfo2 = new SubscriptionInfo.Builder()
++                .setId(2)
++                .setSimSlotIndex(1)
++                .build();
++
++        subscriptionInfoList.add(subscriptionInfo1);
++        subscriptionInfoList.add(subscriptionInfo2);
++        doReturn(subscriptionInfoList).when(mSubscriptionManager)
++                .getSubscriptionInfoListAssociatedWithUser(UserHandle.SYSTEM);
++
++        assertThat(ProviderUtil.getSelectionBySubIds(mContext, UserHandle.SYSTEM))
++                .isEqualTo(tableName + "." + "sub_id IN ('1','2','-1')");
++    }
++
++    @Test
++    public void getSelectionBySubIds_nonSystemUser_noSubscription() {
++        UserHandle nonSystemUser = UserHandle.of(10);
++        List<SubscriptionInfo> subscriptionInfoList = new ArrayList<>();
++        doReturn(subscriptionInfoList).when(mSubscriptionManager)
++                .getSubscriptionInfoListAssociatedWithUser(nonSystemUser);
++
++        assertThat(ProviderUtil.getSelectionBySubIds(mContext, nonSystemUser))
++                .isNull();
++    }
++
++    @Test
++    public void getSelectionBySubIds_nonSystemUser_withActiveSubscriptions() {
++        UserHandle nonSystemUser = UserHandle.of(10);
++        SubscriptionInfo subscriptionInfo1 = new SubscriptionInfo.Builder()
++                .setId(1)
++                .setSimSlotIndex(0)
++                .build();
++        List<SubscriptionInfo> subscriptionInfoList = new ArrayList<>();
++
++        SubscriptionInfo subscriptionInfo2 = new SubscriptionInfo.Builder()
++                .setId(2)
++                .setSimSlotIndex(1)
++                .build();
++
++        subscriptionInfoList.add(subscriptionInfo1);
++        subscriptionInfoList.add(subscriptionInfo2);
++        doReturn(subscriptionInfoList).when(mSubscriptionManager)
++                .getSubscriptionInfoListAssociatedWithUser(nonSystemUser);
++
++        assertThat(ProviderUtil.getSelectionBySubIds(mContext, nonSystemUser))
++                .isEqualTo("sub_id IN ('1','2')");
++    }
++
++    @Test
++    public void getSelectionBySubIds_nonSystemUser_withTableName_withActiveSubscriptions() {
++        String tableName = "pdu";
++        UserHandle nonSystemUser = UserHandle.of(10);
++        SubscriptionInfo subscriptionInfo1 = new SubscriptionInfo.Builder()
++                .setId(1)
++                .setSimSlotIndex(0)
++                .build();
++        List<SubscriptionInfo> subscriptionInfoList = new ArrayList<>();
++
++        SubscriptionInfo subscriptionInfo2 = new SubscriptionInfo.Builder()
++                .setId(2)
++                .setSimSlotIndex(1)
++                .build();
++
++        subscriptionInfoList.add(subscriptionInfo1);
++        subscriptionInfoList.add(subscriptionInfo2);
++        doReturn(subscriptionInfoList).when(mSubscriptionManager)
++                .getSubscriptionInfoListAssociatedWithUser(nonSystemUser);
++
++        assertThat(ProviderUtil.getSelectionBySubIds(mContext, nonSystemUser))
++                .isEqualTo(tableName + "." + "sub_id IN ('1','2')");
++    }
++
+     @Test
+     public void getSelectionByEmergencyNumbers_nullEmergencyNumberList() {
+         doReturn(null).when(mTelephonyManager).getEmergencyNumberList();

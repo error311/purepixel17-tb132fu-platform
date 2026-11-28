@@ -1,0 +1,929 @@
+diff --git a/src/com/android/providers/media/MediaProvider.java b/src/com/android/providers/media/MediaProvider.java
+index 119d8e71d56467a35d9a98b901ab1b06c9c20471..bf555ab98deea14b6e0b9d6c846bf31826df954c 100644
+--- a/src/com/android/providers/media/MediaProvider.java
++++ b/src/com/android/providers/media/MediaProvider.java
+@@ -4400,28 +4400,30 @@ public class MediaProvider extends ContentProvider {
+             Arrays.asList(projection).replaceAll(String::toLowerCase);
+         }
+ 
++        qb.enforceStrictColumns(projection);
++        projection = maybeReplaceNullProjection(projection, qb);
++
++        // Collect columns that need to be filtered to return as NULL.
++        List<String> columnsToFilter = new ArrayList<>();
++
+         if (Flags.enableOemMetadata()
+-                && hasColumnsToFilterInProjection(qb, projection, List.of(OEM_METADATA))
+                 && !mCallingIdentity.get().checkCallingPermissionOemMetadata()) {
+-            // Filter oem_data column to return as NULL
+-            projection = updateProjectionToFilterColumns(qb, projection, List.of(OEM_METADATA));
++            // Add OEM_METADATA column to columnsToFilter list
++            columnsToFilter.add(OEM_METADATA);
+         }
+ 
+         // The prev deprecated latitude and longitude columns are being populated again for
+-        // picker search. We prevent any read access to them if they are present in the
+-        // query projection.
+-        if (indexMediaLatitudeLongitude() && hasColumnsToFilterInProjection(
+-                        qb, projection, List.of(LATITUDE, LONGITUDE)) && !isCallingPackageSelf()) {
+-            // Filter latitude and longitude to return as NULL
+-            projection = updateProjectionToFilterColumns(
+-                    qb, projection,  List.of(LATITUDE, LONGITUDE));
++        // picker search. Prevent read access without changing the calling package's view.
++        if (indexMediaLatitudeLongitude() && !isCallingPackageSelf()) {
++            columnsToFilter.add(LATITUDE);
++            columnsToFilter.add(LONGITUDE);
+         }
+-
+-        if (!enableSpecialFormatColumn() && hasColumnsToFilterInProjection(
+-                qb, projection, List.of(_SPECIAL_FORMAT)) && !isCallingPackageSelf()) {
+-            // Filter _SPECIAL_FORMAT column to return as NULL
+-            projection = updateProjectionToFilterColumns(
+-                    qb, projection,  List.of(_SPECIAL_FORMAT));
++        // Retain CP2A's existing feature gate for the special-format column.
++        if (!enableSpecialFormatColumn() && !isCallingPackageSelf()) {
++            columnsToFilter.add(_SPECIAL_FORMAT);
++        }
++        if (!columnsToFilter.isEmpty()) {
++            projection = updateProjectionToFilterColumns(qb, projection, columnsToFilter);
+         }
+ 
+         if (shouldFilterOwnerPackageNameFlag()
+@@ -4471,76 +4473,131 @@ public class MediaProvider extends ContentProvider {
+         return c;
+     }
+ 
+-    private boolean hasColumnsToFilterInProjection(
++    private String[] updateProjectionToFilterColumns(
+             SQLiteQueryBuilder qb, String[] projection, List<String> columnsToFilter) {
+-        boolean columnsFound = false;
+-        List<String> projectionList = projection == null ? new ArrayList<>() : Arrays.asList(
+-                projection);
+-        for (String column: columnsToFilter) {
+-            columnsFound = (!projectionList.isEmpty() && projectionList.contains(column))
+-                    || (projection == null && qb.getProjectionMap() != null
+-                    && qb.getProjectionMap().containsKey(column));
+-            if (columnsFound) {
+-                return columnsFound;
++        if (projection == null) return null;
++
++        String[] updatedProjection = new String[projection.length];
++        boolean isUpdated = false;
++
++        for (int i = 0; i < projection.length; i++) {
++            String projElement = projection[i];
++            if (projElement == null) {
++                updatedProjection[i] = null;
++                continue;
++            }
++
++            // Extract DISTINCT or ALL prefix
++            String prefix = "";
++            String cleaned = projElement.trim();
++            String upper = cleaned.toUpperCase(Locale.ROOT);
++            if (upper.startsWith("DISTINCT ")) {
++                prefix = "DISTINCT ";
++                cleaned = cleaned.substring("DISTINCT ".length()).trim();
++            } else if (upper.startsWith("ALL ")) {
++                prefix = "ALL ";
++                cleaned = cleaned.substring("ALL ".length()).trim();
++            }
++
++            String[] split = splitProjection(cleaned);
++            String expr = split[0];
++            String alias = split[1];
++            String targetProjection = cleaned;
++
++            boolean elementUpdated = false;
++            for (String columnToFilter : columnsToFilter) {
++                if (containsWord(expr, columnToFilter)) {
++                    targetProjection = constructNullProjectionForExpression(expr, alias,
++                            columnToFilter);
++                    if (qb.getProjectionAllowlist() == null) {
++                        qb.setProjectionAllowlist(new ArrayList<>());
++                    }
++                    // Allow constructed null column in projection (with prefix preserved)
++                    final String escapedColumnCase = Pattern.quote(prefix + targetProjection);
++                    qb.getProjectionAllowlist().add(Pattern.compile(escapedColumnCase));
++                    elementUpdated = true;
++                    isUpdated = true;
++                    break;
++                }
++            }
++
++            if (elementUpdated) {
++                updatedProjection[i] = prefix + targetProjection;
++            } else {
++                updatedProjection[i] = projElement;
+             }
+         }
+-        return columnsFound;
++
++        return isUpdated ? updatedProjection : projection;
+     }
+ 
+-    private String[] updateProjectionToFilterColumns(
+-            SQLiteQueryBuilder qb, String[] projection, List<String> columnsToFilter) {
+-        projection = maybeReplaceNullProjection(projection, qb);
+-        List<String> projectionList = Arrays.asList(projection); // Creates a copy by reference
+-        projectionList.replaceAll(String::toLowerCase); // Re-assert projection list is in lowercase
++    private static boolean containsWord(String projElement, String columnToFilter) {
++        if (projElement == null || columnToFilter == null) return false;
+ 
+-        if (qb.getProjectionAllowlist() == null) {
+-            qb.setProjectionAllowlist(new ArrayList<>());
++        // Fast path: avoid expensive Pattern/Matcher allocations if there is no substring match.
++        if (!projElement.toLowerCase(Locale.ROOT)
++                .contains(columnToFilter.toLowerCase(Locale.ROOT))) {
++            return false;
+         }
+ 
+-        for (String columnToFilter: columnsToFilter) {
+-            if (projectionList.contains(columnToFilter)) {
+-                int indexOfColumnToBeFiltered = projectionList.indexOf(columnToFilter);
+-                String newProjection = constructNullProjectionForColumn(columnToFilter);
+-                projectionList.set(
+-                        indexOfColumnToBeFiltered,
+-                        newProjection
+-                );
+-                // Allow constructed null column in projection
+-                final String escapedColumnCase = Pattern.quote(newProjection);
+-                qb.getProjectionAllowlist().add(Pattern.compile(escapedColumnCase));
+-            }
++        Pattern pattern = FILTER_COLUMN_PATTERNS.get(columnToFilter);
++        if (pattern == null) {
++            pattern = Pattern.compile("\\b" + Pattern.quote(columnToFilter) + "\\b",
++                    Pattern.CASE_INSENSITIVE);
++        }
++        return pattern.matcher(projElement).find();
++    }
++
++    private String[] splitProjection(String projElement) {
++        String cleaned = projElement.trim();
++        Matcher matcher = ALIAS_PATTERN.matcher(cleaned);
++
++        String[] result;
++        if (matcher.find()) {
++            String expr = cleaned.substring(0, matcher.start()).trim();
++            String alias = matcher.group(1).trim();
++            result = new String[]{expr, alias};
++        } else {
++            result = new String[]{cleaned, null};
+         }
+-        String[] updatedProjection = new String[projectionList.size()];
+-        return projectionList.toArray(updatedProjection);
++        return result;
+     }
+ 
+-    private String constructNullProjectionForColumn(String columnName) {
+-        return "null as " + columnName;
++    private String constructNullProjectionForExpression(String expr, String alias,
++            String columnToFilter) {
++        if (alias != null) {
++            return "null as " + alias;
++        } else {
++            if (expr.equalsIgnoreCase(columnToFilter)) {
++                return "null as " + expr;
++            } else {
++                // Escape double quotes by doubling them to prevent SQL injection/syntax errors
++                String escapedExpr = expr.replace("\"", "\"\"");
++                return "null as \"" + escapedExpr + "\"";
++            }
++        }
+     }
+ 
+     /**
+-     * Constructs the following projection string:
++     * Constructs the following substitution string:
+      *     CASE WHEN owner_package_name IN ("queryablePackageA","queryablePackageB")
+-     *     THEN owner_package_name ELSE NULL END AS owner_package_name
++     *     THEN owner_package_name ELSE NULL END
+      */
+-    private String constructOwnerPackageNameProjection(Set<String> queryablePackages) {
++    private String constructOwnerPackageNameSubstitution(Set<String> queryablePackages) {
+         final String packageNames = String.join(",", queryablePackages
+                 .stream()
+                 .map(name -> ("'" + name + "'"))
+                 .collect(Collectors.toList()));
+ 
+-        final StringBuilder newProjection = new StringBuilder()
++        return new StringBuilder()
+                 .append("CASE WHEN ")
+                 .append(OWNER_PACKAGE_NAME)
+                 .append(" IN (")
+                 .append(packageNames)
+                 .append(") THEN ")
+                 .append(OWNER_PACKAGE_NAME)
+-                .append(" ELSE NULL END AS ")
+-                .append(OWNER_PACKAGE_NAME);
+-
+-        Log.d(TAG, "Constructed owner_package_name substitution: " + newProjection);
+-        return newProjection.toString();
++                .append(" ELSE NULL END")
++                .toString();
+     }
+ 
+     private String[] getAllOwnerPackageNames(SQLiteQueryBuilder qb, DatabaseHelper helper,
+@@ -4567,11 +4624,51 @@ public class MediaProvider extends ContentProvider {
+             qb.setProjectionAllowlist(new ArrayList<>());
+         }
+         final String[] newProjection = new String[projection.length];
++        String substitution = constructOwnerPackageNameSubstitution(queryablePackages);
++
+         for (int i = 0; i < projection.length; i++) {
+-            if (!OWNER_PACKAGE_NAME.equalsIgnoreCase(projection[i])) {
+-                newProjection[i] = projection[i];
++            String projElement = projection[i];
++            if (projElement == null) {
++                newProjection[i] = null;
++                continue;
++            }
++
++            // Extract DISTINCT or ALL prefix
++            String prefix = "";
++            String cleaned = projElement.trim();
++            String upper = cleaned.toUpperCase(Locale.ROOT);
++            if (upper.startsWith("DISTINCT ")) {
++                prefix = "DISTINCT ";
++                cleaned = cleaned.substring("DISTINCT ".length()).trim();
++            } else if (upper.startsWith("ALL ")) {
++                prefix = "ALL ";
++                cleaned = cleaned.substring("ALL ".length()).trim();
++            }
++
++            String[] split = splitProjection(cleaned);
++            String expr = split[0];
++            String alias = split[1];
++
++            if (!containsWord(expr, OWNER_PACKAGE_NAME)) {
++                newProjection[i] = projElement;
+             } else {
+-                newProjection[i] = constructOwnerPackageNameProjection(queryablePackages);
++                String rewrittenExpr = FILTER_COLUMN_PATTERNS.get(OWNER_PACKAGE_NAME)
++                        .matcher(expr).replaceAll(substitution);
++
++                String targetProjection;
++                if (alias != null) {
++                    targetProjection = rewrittenExpr + " AS " + alias;
++                } else {
++                    if (expr.equalsIgnoreCase(OWNER_PACKAGE_NAME)) {
++                        targetProjection = rewrittenExpr + " AS " + OWNER_PACKAGE_NAME;
++                    } else {
++                        // Escape double quotes by doubling them
++                        String escapedExpr = expr.replace("\"", "\"\"");
++                        targetProjection = rewrittenExpr + " AS \"" + escapedExpr + "\"";
++                    }
++                }
++                newProjection[i] = prefix + targetProjection;
++
+                 // Allow constructed owner_package_name column in projection
+                 final String escapedColumnCase = Pattern.quote(newProjection[i]);
+                 qb.getProjectionAllowlist().add(Pattern.compile(escapedColumnCase));
+@@ -4587,6 +4684,28 @@ public class MediaProvider extends ContentProvider {
+             projection = qb.getAllColumnsFromProjectionMap();
+             // Allow all columns from the projection map
+             qb.setStrictColumns(false);
++            return projection;
++        }
++
++        // Only expand explicit wildcards ("*") for legacy callers (targetSdkVersion < Q)
++        if (getCallingPackageTargetSdkVersion() < Build.VERSION_CODES.Q) {
++            boolean hasWildcard = false;
++            String[] allColumns = qb.getAllColumnsFromProjectionMap();
++            ArrayList<String> expanded = new ArrayList<>();
++            for (String element : projection) {
++                if (element != null && "*".equals(element.trim())) {
++                    if (allColumns != null) {
++                        expanded.addAll(Arrays.asList(allColumns));
++                    }
++                    hasWildcard = true;
++                } else {
++                    expanded.add(element);
++                }
++            }
++            if (hasWildcard) {
++                projection = expanded.toArray(new String[0]);
++                qb.setStrictColumns(false);
++            }
+         }
+         return projection;
+     }
+@@ -4651,9 +4770,17 @@ public class MediaProvider extends ContentProvider {
+     }
+ 
+     private boolean projectionNeedsOwnerPackageFiltering(String[] proj, SQLiteQueryBuilder qb) {
+-        return (proj != null && Arrays.asList(proj).contains(MediaColumns.OWNER_PACKAGE_NAME))
+-                || (proj == null && qb.getProjectionMap() != null
+-                    && qb.getProjectionMap().containsKey(OWNER_PACKAGE_NAME));
++        if (proj == null) {
++            return qb.getProjectionMap() != null
++                    && qb.getProjectionMap().containsKey(OWNER_PACKAGE_NAME);
++        }
++        for (String projElement : proj) {
++            String[] split = splitProjection(projElement);
++            if (containsWord(split[0], OWNER_PACKAGE_NAME)) {
++                return true;
++            }
++        }
++        return false;
+     }
+ 
+     private boolean shouldFilterOwnerPackageNameFlag() {
+@@ -6916,7 +7043,7 @@ public class MediaProvider extends ContentProvider {
+         // If caller is an older app, we're willing to let through a
+         // allowlist of technically invalid columns
+         if (getCallingPackageTargetSdkVersion() < Build.VERSION_CODES.Q) {
+-            qb.setProjectionAllowlist(sAllowlist);
++            qb.setProjectionAllowlist(new ArrayList<>(sAllowlist));
+         }
+ 
+         // Starting U, if owner package name is used in query arguments,
+@@ -6930,29 +7057,44 @@ public class MediaProvider extends ContentProvider {
+             appendWhereStandalone(qb, ownerPackageMatchClause);
+         }
+ 
+-        // Prevent a query from returning results if the selection clauses query on latitude and
+-        // longitude. Only return results if these columns are present in the sort clause to avoid
+-        // breaking any existing usage but return them in any arbitrary fashion instead of actually
+-        // sorting them.
++        filterGeolocationClauses(qb, extras, type);
++
++        return qb;
++    }
++
++    /**
++     * Prevent a query from returning results if the selection clauses query on latitude and
++     * longitude. Only return results if these columns are present in the sort clause to avoid
++     * breaking any existing usage but return them in any arbitrary fashion instead of actually
++     * sorting them.
++     */
++    private void filterGeolocationClauses(@NonNull SQLiteQueryBuilder qb, @NonNull Bundle extras,
++            int type) {
++        if (!indexMediaLatitudeLongitude() || isCallingPackageSelf()) {
++                return;
++        }
++
+         List<String> filterClauses = getClausesForFilteringGeolocationData(extras, type);
+-        if (indexMediaLatitudeLongitude() && !isCallingPackageSelf() && !filterClauses.isEmpty()) {
+-            if (filterClauses.contains(QUERY_ARG_SQL_SORT_ORDER)) {
+-                String sortArgs = extras.getString(QUERY_ARG_SQL_SORT_ORDER);
+-                if (sortArgs != null) {
+-                    if (sortArgs.contains(LATITUDE)) {
+-                        sortArgs = sortArgs.replace(LATITUDE, /* replacement */ "NULL");
+-                    }
+-                    if (sortArgs.contains(LONGITUDE)) {
+-                        sortArgs = sortArgs.replace(LONGITUDE, /* replacement */ "NULL");
+-                    }
+-                    extras.putString(QUERY_ARG_SQL_SORT_ORDER, sortArgs);
+-                }
+-            } else {
+-                final String geolocationClause = "FALSE";
+-                appendWhereStandalone(qb, geolocationClause);
++
++        if (filterClauses.isEmpty()) {
++                return;
++        }
++
++        if (filterClauses.contains(QUERY_ARG_SQL_SELECTION) || filterClauses.contains(
++                QUERY_ARG_SQL_HAVING) || filterClauses.contains(QUERY_ARG_SQL_GROUP_BY)) {
++            // Don't return any results if the location metadata columns are queried in the
++            // selection clauses
++            final String geolocationClause = "FALSE";
++            appendWhereStandalone(qb, geolocationClause);
++        } else if (filterClauses.contains(QUERY_ARG_SQL_SORT_ORDER)) {
++            // Do not sort query results if the sort clause includes location metadata columns
++            String sortArgs = extras.getString(QUERY_ARG_SQL_SORT_ORDER);
++            if (sortArgs != null) {
++                sortArgs = sortArgs.replaceAll("(?i)\\b" + LATITUDE + "\\b", "NULL");
++                sortArgs = sortArgs.replaceAll("(?i)\\b" + LONGITUDE + "\\b", "NULL");
++                extras.putString(QUERY_ARG_SQL_SORT_ORDER, sortArgs);
+             }
+         }
+-        return qb;
+     }
+ 
+     private List<String> getClausesForFilteringGeolocationData(
+@@ -9886,6 +10028,7 @@ public class MediaProvider extends ContentProvider {
+         // blend in current values and recalculate path
+         final boolean allowMovement = extras.getBoolean(MediaStore.QUERY_ARG_ALLOW_MOVEMENT,
+                 !isCallingPackageSelf());
++        String renameAfterPath = null;
+         if (containsAny(initialValues.keySet(), sPlacementColumns)
+                 && !initialValues.containsKey(MediaColumns.DATA)
+                 && !isThumbnail
+@@ -9982,8 +10125,11 @@ public class MediaProvider extends ContentProvider {
+                 }
+ 
+ 
++                checkIfPathAlreadyExists(helper, beforeVolume, afterPath);
++
+                 Logging.logIfLoggable(TAG, "Moving " + beforePath + " to " + afterPath,
+                         Log.DEBUG, /* logOnlyIfDebuggable */true);
++                renameAfterPath = afterPath;
+                 try {
+                     Os.rename(beforePath, afterPath);
+                     markPathAsDeletedAndInvalidateFuseDentry(beforePath);
+@@ -10094,7 +10240,8 @@ public class MediaProvider extends ContentProvider {
+             }
+         }
+ 
+-        count = updateAllowingReplace(qb, helper, values, userWhere, userWhereArgs);
++        count = updateAllowingReplace(qb, helper, values, userWhere, userWhereArgs,
++                renameAfterPath);
+ 
+         // If the caller tried (and failed) to update metadata, the file on disk
+         // might have changed, to scan it to collect the latest metadata.
+@@ -10216,7 +10363,8 @@ public class MediaProvider extends ContentProvider {
+      */
+     private int updateAllowingReplace(@NonNull SQLiteQueryBuilder qb,
+             @NonNull DatabaseHelper helper, @NonNull ContentValues values, String userWhere,
+-            String[] userWhereArgs) throws SQLiteConstraintException {
++            String[] userWhereArgs, @Nullable String renameAfterPath)
++            throws SQLiteConstraintException {
+         return helper.runWithTransaction((db) -> {
+             try {
+                 return qb.update(helper, values, userWhere, userWhereArgs);
+@@ -10225,20 +10373,19 @@ public class MediaProvider extends ContentProvider {
+                 // explicitly inserted db row to this file. We have to resolve this update with a
+                 // replace.
+ 
++                final String path = values.getAsString(FileColumns.DATA);
++                final int handleCount = handleNonExistingEntryFile(qb, helper, values,
++                        userWhere, userWhereArgs, path, renameAfterPath, e);
++                if (handleCount != -1) {
++                    return handleCount;
++                }
++
+                 if (getCallingPackageTargetSdkVersion() >= Build.VERSION_CODES.R) {
+                     // We don't support replace for non-legacy apps. Non legacy apps should have
+                     // clearer interactions with MediaProvider.
+                     throw e;
+                 }
+ 
+-                final String path = values.getAsString(FileColumns.DATA);
+-
+-                // We will only handle UNIQUE constraint error for FileColumns.DATA. We will not try
+-                // update and replace if no file exists for conflicting db row.
+-                if (path == null || !new File(path).exists()) {
+-                    throw e;
+-                }
+-
+                 final Uri uri = FileUtils.getContentUriForPath(path);
+                 final boolean allowHidden = isCallingPackageAllowedHidden();
+                 // The db row which caused UNIQUE constraint error may not match all column values
+@@ -10263,6 +10410,73 @@ public class MediaProvider extends ContentProvider {
+         });
+     }
+ 
++    /** Resolves conflict by deleting stale database entry if file doesn't exist on disk. */
++    private int handleNonExistingEntryFile(SQLiteQueryBuilder qb,
++            DatabaseHelper helper, ContentValues values, String userWhere,
++            String[] userWhereArgs, String path, @Nullable String renameAfterPath,
++            SQLiteConstraintException e)
++            throws SQLiteConstraintException {
++        if (path == null) {
++            throw e;
++        }
++
++        if (Objects.equals(path, renameAfterPath)) {
++            if (deleteEntryForPath(helper, path) > 0) {
++                return qb.update(helper, values, userWhere, userWhereArgs);
++            }
++        }
++        return -1;
++    }
++
++    /** Deletes database entry for the given path. */
++    private int deleteEntryForPath(DatabaseHelper helper, String path) {
++        final LocalCallingIdentity token = clearLocalCallingIdentity();
++        try {
++            return helper.runWithTransaction((db) -> {
++                try {
++                    int count = db.delete(Files.TABLE, "_data=?", new String[]{path});
++                    if (count > 0) {
++                        Log.v(TAG, "Deleted stale entry");
++                    }
++                    return count;
++                } catch (Exception e) {
++                    Log.e(TAG, "Failure in deleting stale entry", e);
++                }
++                return 0;
++            });
++        } finally {
++            restoreLocalCallingIdentity(token);
++        }
++    }
++
++    /** Checks if a file path exists and verifies caller permission if it does. */
++    private void checkIfPathAlreadyExists(DatabaseHelper helper, String volume, String afterPath) {
++        final LocalCallingIdentity token = clearLocalCallingIdentity();
++        long id = -1;
++        try (Cursor c = queryForSingleItem(MediaStore.Files.getContentUri(volume),
++                new String[]{BaseColumns._ID},
++                MediaColumns.DATA + "=?", new String[]{afterPath}, null)) {
++            if (c == null) {
++                return;
++            }
++            id = c.getLong(c.getColumnIndex(BaseColumns._ID));
++            if (!new File(afterPath).exists()) {
++                // delete stale entry
++                deleteEntryForPath(helper, afterPath);
++                return;
++            }
++        } catch (FileNotFoundException e) {
++            // Path does not exist
++            return;
++        } finally {
++            restoreLocalCallingIdentity(token);
++        }
++
++        Uri uri = MediaStore.Files.getContentUri(volume, id);
++        // If file and DB row both exist, verify caller's write access on the row
++        enforceCallingPermission(uri, Bundle.EMPTY, /* forWrite */ true);
++    }
++
+     /**
+      * Update the internal table of {@link MediaStore.Audio.Playlists.Members}
+      * by parsing the playlist file on disk and resolving it against scanned
+@@ -13276,6 +13490,32 @@ public class MediaProvider extends ContentProvider {
+         sPlacementColumns.add(MediaStore.MediaColumns.DATE_EXPIRES);
+     }
+ 
++    private static final Map<String, Pattern> FILTER_COLUMN_PATTERNS = Map.of(
++            LATITUDE, Pattern.compile("\\b" + Pattern.quote(LATITUDE) + "\\b",
++                    Pattern.CASE_INSENSITIVE),
++            LONGITUDE, Pattern.compile("\\b" + Pattern.quote(LONGITUDE) + "\\b",
++                    Pattern.CASE_INSENSITIVE),
++            OEM_METADATA, Pattern.compile("\\b" + Pattern.quote(OEM_METADATA) + "\\b",
++                    Pattern.CASE_INSENSITIVE),
++            OWNER_PACKAGE_NAME, Pattern.compile("\\b" + Pattern.quote(OWNER_PACKAGE_NAME) + "\\b",
++                    Pattern.CASE_INSENSITIVE),
++            _SPECIAL_FORMAT, Pattern.compile("\\b" + Pattern.quote(_SPECIAL_FORMAT) + "\\b",
++                    Pattern.CASE_INSENSITIVE)
++    );
++
++    /**
++     * Matches SQL alias clauses at the end of a projection column expression.
++     * Components:
++     * <ul>
++     *   <li>{@code " "}: Matches a single space separator preceding the alias.</li>
++     *   <li>{@code (?:as )?}: Optionally matches the "as" keyword.</li>
++     *   <li>{@code ([_a-z0-9]+)$}: Captures the alphanumeric/underscore alias name at the end of
++     *   the string.</li>
++     * </ul>
++     */
++    private static final Pattern ALIAS_PATTERN = Pattern.compile(
++            " (?:as )?([_a-z0-9]+)$", Pattern.CASE_INSENSITIVE);
++
+     /**
+      * List of abusive custom columns that we're willing to allow via
+      * {@link SQLiteQueryBuilder#setProjectionAllowlist(Collection)}.
+diff --git a/src/com/android/providers/media/PickerUriResolver.java b/src/com/android/providers/media/PickerUriResolver.java
+index b1fffce3fe78519d47711079b66d31a640592de2..b70e171c070e5116ddf16a08569b3e7a63cc9961 100644
+--- a/src/com/android/providers/media/PickerUriResolver.java
++++ b/src/com/android/providers/media/PickerUriResolver.java
+@@ -79,6 +79,9 @@ import java.util.stream.Collectors;
+ public class PickerUriResolver {
+     private static final String TAG = "PickerUriResolver";
+ 
++private static final LocalUriMatcher sStaticUriMatcher =
++            new LocalUriMatcher(MediaStore.AUTHORITY);
++
+     public static final String PICKER_SEGMENT = "picker";
+ 
+     public static final String PICKER_GET_CONTENT_SEGMENT = "picker_get_content";
+@@ -420,10 +423,22 @@ public class PickerUriResolver {
+         }
+ 
+         Set<Uri> accessibleUris = new HashSet<>();
+-        // perform checks and filtration.
++        // Perform checks and filtration.
+         for (String uriAsString : inputUris) {
+             Uri uriForSelection = Uri.parse(uriAsString);
+             try {
++              // Structural & Authority validation
++                if (!isValidPickerUri(uriForSelection)) {
++                    Log.d(TAG, "Filtering Uris for Selection: URI is not a valid picker URI: "
++                            + uriAsString);
++                    continue;
++                }
++
++                // User ID check
++                if (getUserId(uriForSelection) != UserHandle.myUserId()) {
++                    Log.d(TAG, "Uri doesn't map to the current user: " + uriAsString);
++                    continue;
++                }
+                 // verify if the calling package have permission to the requested uri.
+                 checkUriPermission(uriForSelection, /* pid */ -1, callingUid);
+                 accessibleUris.add(uriForSelection);
+@@ -486,6 +501,27 @@ public class PickerUriResolver {
+         }
+     }
+ 
++    /**
++     * Checks if the given URI is a valid Picker URI.
++     *
++     * A valid picker Uri must satisfy:<br>
++     * -Scheme is "content" (ContentResolver.SCHEME_CONTENT)<br>
++     * -Authority must be {@code MediaStore.AUTHORITY}<br>
++     * -Path segments match one of valid picker URI patterns in LocalUriMatcher
++     */
++    public static boolean isValidPickerUri(@Nullable Uri uri) {
++        if (uri == null) {
++            return false;
++        }
++        if (!ContentResolver.SCHEME_CONTENT.equals(uri.getScheme())) {
++            return false;
++        }
++
++        int match = sStaticUriMatcher.matchUri(uri, /* allowHidden */ false);
++        return match == PICKER_ID
++                || match == PICKER_GET_CONTENT_ID || match == PICKER_TRANSCODED_ID;
++    }
++
+     /**
+      * Unwraps picker uri for processing host and id.
+      */
+@@ -525,7 +561,7 @@ public class PickerUriResolver {
+      *
+      * @param uri The picker URI.
+      */
+-    static int getUserId(Uri uri) {
++    public static int getUserId(Uri uri) {
+         // content://media/picker/<user-id>/<media-id>/...
+         return Integer.parseInt(uri.getPathSegments().get(1));
+     }
+diff --git a/src/com/android/providers/media/photopicker/v2/model/MediaQueryForPreSelection.java b/src/com/android/providers/media/photopicker/v2/model/MediaQueryForPreSelection.java
+index 02ff888eae65c2c80f73eebeafcff8b3d3448545..62a9900adbef5ff0e97d9df040d996a73e3761b6 100644
+--- a/src/com/android/providers/media/photopicker/v2/model/MediaQueryForPreSelection.java
++++ b/src/com/android/providers/media/photopicker/v2/model/MediaQueryForPreSelection.java
+@@ -23,6 +23,7 @@ import static com.android.providers.media.photopicker.v2.sqlite.MediaProjection.
+ import android.content.Context;
+ import android.net.Uri;
+ import android.os.Bundle;
++import android.os.UserHandle;
+ import android.util.Log;
+ 
+ import androidx.annotation.NonNull;
+@@ -129,11 +130,24 @@ public class MediaQueryForPreSelection extends MediaQuery {
+         }
+ 
+         Set<Uri> accessibleUris = new HashSet<>();
+-        // perform checks and filtration.
++        // Perform checks and filtration.
+         for (String uriAsString : inputUris) {
+             Uri uriForSelection = Uri.parse(uriAsString);
+             try {
+-                // verify if the calling package have permission to the requested uri.
++                // Structural & Authority validation
++                if (!PickerUriResolver.isValidPickerUri(uriForSelection)) {
++                    Log.d(TAG, "Filtering Uris for Selection: URI is not a valid picker URI: "
++                            + uriAsString);
++                    continue;
++                }
++
++                // User ID check
++                if (PickerUriResolver.getUserId(uriForSelection) != UserHandle.myUserId()) {
++                    Log.d(TAG, "Uri doesn't map to the current user: " + uriAsString);
++                    continue;
++                }
++
++                // Permission check
+                 PickerUriResolver.checkUriPermission(appContext,
+                         uriForSelection, /* pid */ -1, callingPackageUid);
+                 accessibleUris.add(uriForSelection);
+diff --git a/src/com/android/providers/media/photopicker/v2/sqlite/SearchRequestDatabaseUtil.java b/src/com/android/providers/media/photopicker/v2/sqlite/SearchRequestDatabaseUtil.java
+index 1c8781671c578fd7ac181ca07fd1b3dc2950ca0f..63fb2d49d188f2882af38afaa4a17b5da0843cd7 100644
+--- a/src/com/android/providers/media/photopicker/v2/sqlite/SearchRequestDatabaseUtil.java
++++ b/src/com/android/providers/media/photopicker/v2/sqlite/SearchRequestDatabaseUtil.java
+@@ -156,10 +156,11 @@ public class SearchRequestDatabaseUtil {
+                         PickerSQLConstants.SearchRequestTableColumns
+                                 .SEARCH_REQUEST_ID.getColumnName()));
+ 
+-        addSearchRequestIDWhereClause(queryBuilder, searchRequest);
++        List<String> selectionArgs = new ArrayList<>();
++        addSearchRequestIDWhereClause(queryBuilder, searchRequest, selectionArgs);
+ 
+         try (Cursor cursor = database.rawQuery(
+-                queryBuilder.buildQuery(), /* selectionArgs */ null)) {
++                queryBuilder.buildQuery(), selectionArgs.toArray(new String[0]))) {
+             if (cursor.moveToFirst()) {
+                 if (cursor.getCount() > 1) {
+                     Log.e(TAG, "Cursor cannot have more than one search request match "
+@@ -532,10 +533,13 @@ public class SearchRequestDatabaseUtil {
+     /**
+      * @param queryBuilder Adds where clauses based on the given searchRequest.
+      * @param searchRequest Object that contains search request details.
++     * @param selectionArgs String list which collects the selection params from all the
++     *                      where clauses.
+      */
+     private static void addSearchRequestIDWhereClause(
+             @NonNull SelectSQLiteQueryBuilder queryBuilder,
+-            @NonNull SearchRequest searchRequest) {
++            @NonNull SearchRequest searchRequest,
++            @NonNull List<String> selectionArgs) {
+         String searchText;
+         String mediaSetId = null;
+         String authority = null;
+@@ -559,23 +563,30 @@ public class SearchRequestDatabaseUtil {
+         addWhereClause(
+                 queryBuilder,
+                 PickerSQLConstants.SearchRequestTableColumns.MIME_TYPES.getColumnName(),
+-                SearchRequest.getMimeTypesAsString(searchRequest.getMimeTypes()));
++                SearchRequest.getMimeTypesAsString(searchRequest.getMimeTypes()),
++                selectionArgs
++            );
+         addWhereClause(
+                 queryBuilder,
+                 PickerSQLConstants.SearchRequestTableColumns.SEARCH_TEXT.getColumnName(),
+-                searchText);
++                searchText,
++                selectionArgs
++            );
+         addWhereClause(
+                 queryBuilder,
+                 PickerSQLConstants.SearchRequestTableColumns.MEDIA_SET_ID.getColumnName(),
+-                mediaSetId);
++                mediaSetId, selectionArgs
++            );
+         addWhereClause(
+                 queryBuilder,
+                 PickerSQLConstants.SearchRequestTableColumns.SUGGESTION_AUTHORITY.getColumnName(),
+-                authority);
++                authority, selectionArgs
++            );
+         addWhereClause(
+                 queryBuilder,
+                 PickerSQLConstants.SearchRequestTableColumns.SUGGESTION_TYPE.getColumnName(),
+-                suggestionType);
++                suggestionType, selectionArgs
++            );
+     }
+ 
+     private static void addSearchRequestDetailsWhereClause(
+@@ -596,14 +607,17 @@ public class SearchRequestDatabaseUtil {
+      * @param value The desired value that needs to be added to the where clause equality check.
+      *              If the value is null, it will be replaced by a non-null placeholder used in the
+      *              table for empty/null values.
++     * @param selectionArgs String list which collects the input selection param.
+      */
+     private static void addWhereClause(
+             @NonNull SelectSQLiteQueryBuilder queryBuilder,
+             @NonNull String columnName,
+-            @Nullable String value) {
++            @Nullable String value,
++            @NonNull List<String> selectionArgs) {
+         value = getValueOrPlaceholder(value);
+         queryBuilder.appendWhereStandalone(String.format(Locale.ROOT,
+-                " %s = '%s' ", columnName, value));
++                " %s = ? ", columnName));
++        selectionArgs.add(value);
+     }
+ 
+     /**
+diff --git a/src/com/android/providers/media/util/IsoInterface.java b/src/com/android/providers/media/util/IsoInterface.java
+index 43a00f00c1740914f951366b872c8cc66c190a24..148c2dac4368603751ea36a539c8a72d3af52ef1 100644
+--- a/src/com/android/providers/media/util/IsoInterface.java
++++ b/src/com/android/providers/media/util/IsoInterface.java
+@@ -32,12 +32,10 @@ import java.io.FileDescriptor;
+ import java.io.FileInputStream;
+ import java.io.IOException;
+ import java.nio.ByteOrder;
+-import java.util.ArrayDeque;
+ import java.util.ArrayList;
+ import java.util.List;
+ import java.util.Locale;
+ import java.util.Objects;
+-import java.util.Queue;
+ import java.util.UUID;
+ 
+ /**
+@@ -191,15 +189,15 @@ public class IsoInterface {
+ 
+             if (Objects.equals(box.uuid, XMP_UUID)) {
+                 box.data = allocateBuffer(type, (int) (len - box.headerSize));
+-                if (box.data == null) return false;
+-
+-                Os.read(fd, box.data, 0, box.data.length);
++                if (box.data != null) {
++                    Os.read(fd, box.data, 0, box.data.length);
++                }
+             }
+         } else if (type == BOX_XMP) {
+             box.data = allocateBuffer(type, (int) (len - box.headerSize));
+-            if (box.data == null) return false;
+-
+-            Os.read(fd, box.data, 0, box.data.length);
++            if (box.data != null) {
++                Os.read(fd, box.data, 0, box.data.length);
++            }
+         } else if (type == BOX_META && len != headerSize) {
+             // The format of this differs in ISO and QT encoding:
+             // (iso) [1 byte version + 3 bytes flags][4 byte size of next atom]
+@@ -230,6 +228,7 @@ public class IsoInterface {
+             case BOX_META:
+             case BOX_HDLR:
+             case BOX_XYZ:
++            case BOX_XMP:
+             case BOX_LOCI:
+             case BOX_GPS:
+             case BOX_GPS0:
+diff --git a/src/com/android/providers/media/util/SQLiteQueryBuilder.java b/src/com/android/providers/media/util/SQLiteQueryBuilder.java
+index a0b6fdc8fff8601c2ab9e341e7495c20043e09d7..df33e763cf600548cb9dbdd995d5aeae26cad3a4 100644
+--- a/src/com/android/providers/media/util/SQLiteQueryBuilder.java
++++ b/src/com/android/providers/media/util/SQLiteQueryBuilder.java
+@@ -800,7 +800,10 @@ public class SQLiteQueryBuilder {
+         return !Strings.isNullOrEmpty(selection);
+     }
+ 
+-    private void enforceStrictColumns(@Nullable String[] projection) {
++    /**
++     * Enforces strict columns on the given projection.
++     */
++    public void enforceStrictColumns(@Nullable String[] projection) {
+         Objects.requireNonNull(mProjectionMap, "No projection map defined");
+         if (!isStrictColumns()) {
+             return;
+diff --git a/src/com/android/providers/media/util/XmpDataParser.java b/src/com/android/providers/media/util/XmpDataParser.java
+index cbd4bcf59a9d2737b4e57fa3c7e928bf5af2f097..70ad8be25b4cce46af7f51263502493d6bebab88 100644
+--- a/src/com/android/providers/media/util/XmpDataParser.java
++++ b/src/com/android/providers/media/util/XmpDataParser.java
+@@ -136,8 +136,9 @@ public final class XmpDataParser implements Closeable {
+             } else if (NS_XMPMM.equals(ns)
+                     && NAME_ORIGINAL_DOCUMENT_ID.equals(name)) {
+                 builder.originalDocumentId(mParser.nextText());
+-            } else if (NS_EXIF.equals(ns) && RedactionUtils.getsRedactedExifTags()
+-                    .contains(name)) {
++            }
++
++            if (isSensitiveTagOrAttribute()) {
+                 long start = offset;
+                 do {
+                     type = mParser.next();
+@@ -168,6 +169,13 @@ public final class XmpDataParser implements Closeable {
+     //    /** The [start, end] offsets in the original file where to-be redacted info is
+     //    stored */
+     private static LongArray getRedactionRanges(XmpData xmpData) throws IOException {
++        // when the XMP box is too large to load then mRawXmp.length will be 0 but offsets
++        // will be non zero
++        if (xmpData.mRawXmp.length == 0 && xmpData.mXmpOffsets.length > 0) {
++            // If we know the XMP is oversized, redact the entire XMP range.
++            return LongArray.fromArray(xmpData.mXmpOffsets, xmpData.mXmpOffsets.length);
++        }
++
+         try (XmpDataParser parser = new XmpDataParser(xmpData.mRawXmp, xmpData.mXmpOffsets)) {
+             return parser.getRedactedRanges();
+         } catch (XmlPullParserException e) {
+@@ -194,8 +202,8 @@ public final class XmpDataParser implements Closeable {
+             // attributes or tags, so we're willing to look for both
+             final String ns = mParser.getNamespace();
+             final String name = mParser.getName();
+-            if (NS_EXIF.equals(ns) && RedactionUtils.getsRedactedExifTags()
+-                    .contains(name)) {
++
++            if (isSensitiveTagOrAttribute()) {
+                 long start = offset;
+                 do {
+                     type = mParser.next();
+@@ -210,6 +218,22 @@ public final class XmpDataParser implements Closeable {
+         return redactedRanges;
+     }
+ 
++    private boolean isSensitiveTagOrAttribute() {
++        if (NS_EXIF.equals(mParser.getNamespace()) && RedactionUtils.getsRedactedExifTags()
++                .contains(mParser.getName())) {
++            return true;
++        }
++        for (int i = 0; i < mParser.getAttributeCount(); i++) {
++            final String attrNs = mParser.getAttributeNamespace(i);
++            final String attrName = mParser.getAttributeName(i);
++            if (NS_EXIF.equals(attrNs)
++                    && RedactionUtils.getsRedactedExifTags().contains(attrName)) {
++                return true;
++            }
++        }
++        return false;
++    }
++
+     private static class XmpData {
+         @NonNull
+         private final byte[] mRawXmp;
+@@ -225,13 +249,16 @@ public final class XmpDataParser implements Closeable {
+             byte[] buf = iso.getBoxBytesForXmpUuid();
+             long[] xmpOffsets = iso.getBoxRangesForXmpUuid();
+ 
+-            if (buf == null) {
++            // getBoxBytesForXmpUuid will return null if the box is not found or if the size
++            // exceeds 1MB. We check xmpOffsets.length to distinguish between these cases.
++            // If xmpOffsets is non-empty, it means the box was too large to load,
++            // and we should not fall back to BOX_XMP.
++            if (buf == null && xmpOffsets.length == 0) {
+                 buf = iso.getBoxBytes(IsoInterface.BOX_XMP);
+                 xmpOffsets = iso.getBoxRanges(IsoInterface.BOX_XMP);
+             }
+             if (buf == null) {
+                 buf = new byte[0];
+-                xmpOffsets = new long[0];
+             }
+             return new XmpData(buf, xmpOffsets);
+         }

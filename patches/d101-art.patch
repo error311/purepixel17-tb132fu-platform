@@ -1,0 +1,27 @@
+diff --git a/runtime/runtime_image.cc b/runtime/runtime_image.cc
+index cd002aa0a83b184986a84627d08b39f47ee21b8b..49eecc6012b8f2f50cf95a3f1b2ad9579a48a2d3 100644
+--- a/runtime/runtime_image.cc
++++ b/runtime/runtime_image.cc
+@@ -17,6 +17,7 @@
+ #include "runtime_image.h"
+ 
+ #include <lz4.h>
++#include <sys/stat.h>
+ #include <unistd.h>
+ 
+ #include "android-base/file.h"
+@@ -1914,6 +1915,14 @@ bool RuntimeImage::WriteImageToDisk(std::string* error_msg) {
+     return false;
+   }
+ 
++  // Make the file read-only immediately after creation to prevent tampering
++  // during the generation window. Writes to the open file descriptor will
++  // still succeed.
++  if (fchmod(image_file->Fd(), S_IRUSR | S_IRGRP | S_IROTH) != 0) {
++    *error_msg = "Failed to make runtime image read-only: " + std::string(strerror(errno));
++    return false;
++  }
++
+   std::vector<uint8_t> full_data(image->GetHeader()->GetImageSize());
+   image->FillData(full_data);
+ 

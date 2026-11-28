@@ -1,0 +1,166 @@
+#!/usr/bin/env bash
+
+# Generate the Pure Pixel TB132FU updater feed from an already audited OTA.
+# The OTA's own metadata is authoritative for timestamp, SDK, SPL, and byte
+# ranges, so none of those values are copied by hand.
+
+set -euo pipefail
+umask 027
+
+usage() {
+    printf 'Usage: %s AUDITED_OTA.zip HTTPS_DOWNLOAD_URL NEW_FEED.json [HTTPS_CHANGELOG_URL]\n' "$0"
+}
+
+if [[ $# -lt 3 || $# -gt 4 ]]; then
+    usage >&2
+    exit 2
+fi
+
+ota=$(realpath -e -- "$1")
+download_url=$2
+output=$(realpath -m -- "$3")
+changelog_url=${4:-}
+
+[[ "$download_url" == https://* ]] || {
+    printf 'OTA download URL must use HTTPS.\n' >&2
+    exit 1
+}
+[[ -z "$changelog_url" || "$changelog_url" == https://* ]] || {
+    printf 'Changelog URL must use HTTPS.\n' >&2
+    exit 1
+}
+[[ ! -e "$output" ]] || {
+    printf 'Refusing to overwrite feed: %s\n' "$output" >&2
+    exit 1
+}
+[[ -d "$(dirname -- "$output")" ]] || {
+    printf 'Feed parent directory does not exist.\n' >&2
+    exit 1
+}
+
+for tool in awk jq sha256sum stat unzip; do
+    command -v "$tool" >/dev/null || {
+        printf 'Missing required host tool: %s\n' "$tool" >&2
+        exit 1
+    }
+done
+
+metadata=$(unzip -p -- "$ota" META-INF/com/android/metadata)
+property() {
+    local key=$1
+    printf '%s\n' "$metadata" | awk -F= -v wanted="$key" '
+        $1 == wanted {
+            value = substr($0, length($1) + 2)
+            sub(/[[:space:]]+$/, "", value)
+        }
+        END { print value }
+    '
+}
+
+ota_type=$(property ota-type)
+device=$(property pre-device)
+build=$(property post-build-incremental)
+timestamp=$(property post-timestamp)
+sdk=$(property post-sdk-level)
+spl=$(property post-security-patch-level)
+property_files=$(property ota-property-files)
+
+case "$ota_type" in
+    AB|BLOCK)
+        ;;
+    *)
+        printf 'Refusing unsupported OTA type: %s\n' "${ota_type:-missing}" >&2
+        exit 1
+        ;;
+esac
+spl_pattern='^2026-08-[0-9][0-9]$'
+if [[ "$build" == PurePixel17.TB132FU.R7 ]]; then
+    [[ "$ota_type" == BLOCK ]] || {
+        printf 'Pure Pixel R7/K1 requires a classic BLOCK OTA.\n' >&2
+        exit 1
+    }
+    spl_pattern='^2026-11-01$'
+fi
+
+# R7's signed metadata uses the Lenovo device name. The updater continues
+# to fetch the existing lowercase feed name via ro.updater.next_device.
+[[ "$device" == tb132fu || ( "$build" == PurePixel17.TB132FU.R7 && "$device" == TB132FU ) ]] || {
+    printf 'Refusing OTA for device: %s\n' "${device:-missing}" >&2
+    exit 1
+}
+[[ "$timestamp" =~ ^[0-9]+$ && "$sdk" == 37 ]] || {
+    printf 'Invalid timestamp or SDK metadata.\n' >&2
+    exit 1
+}
+[[ "$spl" =~ $spl_pattern ]] || {
+    printf 'Unexpected security patch level: %s\n' "${spl:-missing}" >&2
+    exit 1
+}
+if [[ "$ota_type" == AB ]]; then
+    for required_range in payload_metadata.bin payload.bin payload_properties.txt; do
+        [[ ",$property_files," == *",$required_range:"* ]] || {
+            printf 'A/B OTA property-file range is missing: %s\n' "$required_range" >&2
+            exit 1
+        }
+    done
+else
+    for forbidden_range in payload_metadata.bin payload.bin payload_properties.txt; do
+        [[ ",$property_files," != *",$forbidden_range:"* ]] || {
+            printf 'Block OTA unexpectedly advertises A/B payload range: %s\n' \
+                "$forbidden_range" >&2
+            exit 1
+        }
+    done
+fi
+
+filename=$(basename -- "$download_url")
+filename=${filename%/download}
+if [[ "$filename" == download || "$filename" == files || "$filename" != *.zip ]]; then
+    # SourceForge URLs conventionally end in /download, so use the preceding
+    # path component as the displayed filename.
+    url_without_download=${download_url%/download}
+    filename=${url_without_download##*/}
+fi
+[[ "$filename" == *.zip ]] || {
+    printf 'Could not derive a ZIP filename from URL: %s\n' "$download_url" >&2
+    exit 1
+}
+
+sha256=$(sha256sum "$ota" | awk '{print $1}')
+size=$(stat -c '%s' "$ota")
+
+jq -n \
+    --argjson datetime "$timestamp" \
+    --arg filename "$filename" \
+    --arg spl "$spl" \
+    --argjson sdk "$sdk" \
+    --arg ranges "$property_files" \
+    --arg sha256 "$sha256" \
+    --argjson size "$size" \
+    --arg url "$download_url" \
+    --arg changelog_url "$changelog_url" \
+    '[{
+      datetime: $datetime,
+      files: [({
+        filename: $filename,
+        os_patch_level: $spl,
+        os_sdk_level: $sdk,
+        ota_property_files: $ranges,
+        sha256: $sha256,
+        size: $size,
+        url: $url
+      } + if $changelog_url == "" then {} else {
+        changelog_url: $changelog_url
+      } end)],
+      type: "stable",
+      version: "17"
+    }]' >"$output"
+
+jq -e '
+    length == 1 and
+    .[0].type == "stable" and
+    .[0].version == "17" and
+    (.[0].files | length == 1)
+' "$output" >/dev/null
+
+printf 'Generated TB132FU updater feed: %s\n' "$output"

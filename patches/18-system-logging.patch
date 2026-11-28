@@ -1,0 +1,217 @@
+diff --git a/liblog/Android.bp b/liblog/Android.bp
+index 6521a92267f2c9e14e36b8d0782b956554ef0d45..34c5550dd5546bbe6e3bdc361c4f4b52b106d9de 100644
+--- a/liblog/Android.bp
++++ b/liblog/Android.bp
+@@ -84,9 +84,30 @@ cc_library_headers {
+ 
+ // Shared and static library for host and device
+ // ========================================================
++soong_config_module_type {
++    name: "tb132fu_liblog_compat_defaults",
++    module_type: "cc_defaults",
++    config_namespace: "tb132fu_liblog",
++    bool_variables: ["limit_optional_hwc_warning"],
++    properties: ["target.android.cflags"],
++}
++
++tb132fu_liblog_compat_defaults {
++    name: "tb132fu_liblog_compat",
++    soong_config_variables: {
++        limit_optional_hwc_warning: {
++            target: {
++                android: {
++                    cflags: ["-DLIBLOG_TB132FU_HWC_WARNING_LIMITER=1"],
++                },
++            },
++        },
++    },
++}
++
+ cc_defaults {
+     name: "liblog.defaults",
+-    defaults: ["bug_24465209_workaround"],
++    defaults: ["bug_24465209_workaround", "tb132fu_liblog_compat"],
+     host_supported: true,
+     ramdisk_available: true,
+     vendor_ramdisk_available: true,
+diff --git a/liblog/logger_write.cpp b/liblog/logger_write.cpp
+index 2e6b9e86bbaeaefcf8484aaa4a9ff6829de829fd..20000f02d8654bb29b117020a4232c674d2affd3 100644
+--- a/liblog/logger_write.cpp
++++ b/liblog/logger_write.cpp
+@@ -63,6 +63,13 @@
+ 
+ using android::base::ErrnoRestorer;
+ 
++#if defined(LIBLOG_TB132FU_HWC_WARNING_LIMITER) && LIBLOG_TB132FU_HWC_WARNING_LIMITER
++#include "tb132fu_hwc_warning_limiter.h"
++static_assert(LOG_ID_MAIN == tb132fu_hwc_warning::kMainBuffer);
++static_assert(ANDROID_LOG_WARN == tb132fu_hwc_warning::kWarnPriority);
++static tb132fu_hwc_warning::State tb132fu_hwc_warning_state;
++#endif
++
+ #define LOG_BUF_SIZE 1024
+ 
+ #if defined(__ANDROID__)
+@@ -374,6 +381,15 @@ void __android_log_write_log_message(__android_log_message* log_message) {
+   }
+ #endif
+ 
++#if defined(LIBLOG_TB132FU_HWC_WARNING_LIMITER) && LIBLOG_TB132FU_HWC_WARNING_LIMITER
++  if (tb132fu_hwc_warning::ShouldSuppress(tb132fu_hwc_warning_state,
++                                        log_message->buffer_id,
++                                        log_message->priority,
++                                        log_message->tag,
++                                        log_message->message)) {
++    return;
++  }
++#endif
+   logger_function(log_message);
+ }
+ 
+diff --git a/liblog/tb132fu_hwc_warning_limiter.h b/liblog/tb132fu_hwc_warning_limiter.h
+new file mode 100644
+index 0000000000000000000000000000000000000000..b6007bf53a363e678b5b09ccf61a6cf03855aa91
+--- /dev/null
++++ b/liblog/tb132fu_hwc_warning_limiter.h
+@@ -0,0 +1,141 @@
++// SPDX-License-Identifier: Apache-2.0
++#ifndef TB132FU_HWC_WARNING_LIMITER_H
++#define TB132FU_HWC_WARNING_LIMITER_H
++
++#include <atomic>
++#include <cerrno>
++#include <cstddef>
++#include <cstdint>
++#include <cstring>
++#include <limits>
++#include <time.h>
++#include <unistd.h>
++
++// Private, product-opt-in diagnostic repetition policy. This never advertises
++// a DRM capability or changes any HWC operation/result. All refusals fail open.
++namespace tb132fu_hwc_warning {
++
++constexpr int kMainBuffer = 0;
++constexpr int kWarnPriority = 5;
++constexpr std::size_t kCapacity = 8;
++constexpr std::uint64_t kIntervalNs = 60ULL * 1000000000ULL;
++constexpr char kTag[] = "hwcomposer";
++constexpr char kPrefix[] = "[DRMDEV] 0xcccccccc[";
++constexpr char kSuffix[] =
++    "] property[STYLUS_MODE] does not do initialize, so ignore adding property  ";
++
++struct Entry {
++  std::uint32_t crtc = 0;  // Zero is unused; the matcher accepts positive IDs only.
++  std::uint64_t last_emitted_ns = 0;  // A successful time value of zero is valid.
++};
++
++struct State {
++  std::atomic_flag busy = ATOMIC_FLAG_INIT;
++  int process_id = 0;  // Accessed only after the nonblocking guard is acquired.
++  Entry entries[kCapacity]{};
++};
++
++inline bool Match(int buffer_id, int priority, const char* tag, const char* message,
++                  std::uint32_t* crtc_out) noexcept {
++  if (buffer_id != kMainBuffer || priority != kWarnPriority || !tag || !message ||
++      !crtc_out || std::strcmp(tag, kTag) != 0) {
++    return false;
++  }
++  // strncmp stops at NUL; memcmp could over-read a short message object.
++  if (std::strncmp(message, kPrefix, sizeof(kPrefix) - 1) != 0) return false;
++  const char* p = message + sizeof(kPrefix) - 1;
++  if (*p < '1' || *p > '9') return false;  // No signs, zero or padded/new shapes.
++  std::uint32_t value = 0;
++  unsigned digits = 0;
++  while (*p >= '0' && *p <= '9') {
++    if (++digits > 10) return false;
++    const std::uint32_t digit = static_cast<std::uint32_t>(*p - '0');
++    if (value > (std::numeric_limits<std::uint32_t>::max() - digit) / 10) return false;
++    value = value * 10 + digit;
++    ++p;
++  }
++  if (std::strcmp(p, kSuffix) != 0) return false;
++  *crtc_out = value;
++  return true;
++}
++
++inline bool TimespecToNs(const timespec& ts, std::uint64_t* out) noexcept {
++  if (!out || ts.tv_sec < 0 || ts.tv_nsec < 0 || ts.tv_nsec >= 1000000000L) return false;
++  const std::uint64_t sec = static_cast<std::uint64_t>(ts.tv_sec);
++  const std::uint64_t ns = static_cast<std::uint64_t>(ts.tv_nsec);
++  if (sec > (std::numeric_limits<std::uint64_t>::max() - ns) / 1000000000ULL) return false;
++  *out = sec * 1000000000ULL + ns;
++  return true;
++}
++
++inline bool ReadClock(std::uint64_t* out) noexcept {
++  timespec ts{};
++  return clock_gettime(CLOCK_MONOTONIC, &ts) == 0 && TimespecToNs(ts, out);
++}
++
++inline int ReadPid() noexcept { return static_cast<int>(getpid()); }
++using Clock = bool (*)(std::uint64_t*) noexcept;
++using Pid = int (*)() noexcept;
++
++class Unlock final {
++ public:
++  explicit Unlock(std::atomic_flag& flag) noexcept : flag_(flag) {}
++  ~Unlock() { flag_.clear(std::memory_order_release); }
++  Unlock(const Unlock&) = delete;
++  Unlock& operator=(const Unlock&) = delete;
++ private:
++  std::atomic_flag& flag_;
++};
++
++class RestoreErrno final {
++ public:
++  RestoreErrno() noexcept : saved_(errno) {}
++  ~RestoreErrno() { errno = saved_; }
++  RestoreErrno(const RestoreErrno&) = delete;
++  RestoreErrno& operator=(const RestoreErrno&) = delete;
++ private:
++  int saved_;
++};
++
++// True means suppress this duplicate only. The default observers are the only
++// production path; explicit function pointers allow deterministic host testing.
++inline bool ShouldSuppress(State& state, int buffer_id, int priority, const char* tag,
++                           const char* message, Clock clock = ReadClock,
++                           Pid pid = ReadPid) noexcept {
++  std::uint32_t crtc;
++  if (!Match(buffer_id, priority, tag, message, &crtc) || !clock || !pid) return false;
++  if (state.busy.test_and_set(std::memory_order_acquire)) return false;
++  const Unlock unlock(state.busy);
++  const RestoreErrno restore_errno;
++
++  std::uint64_t now;
++  const int process = pid();
++  if (process <= 0 || !clock(&now)) return false;
++  // An unlocked fork gets its own first occurrence. If fork inherited a held
++  // guard, acquisition above fails open forever in that child rather than
++  // waiting for a vanished parent thread or unsafely clearing its lock.
++  if (state.process_id != process) {
++    for (auto& entry : state.entries) entry = Entry{};
++    state.process_id = process;
++  }
++
++  Entry* unused = nullptr;
++  for (auto& entry : state.entries) {
++    if (entry.crtc == crtc) {
++      if (now < entry.last_emitted_ns) return false;  // Clock anomaly: fail open.
++      if (now - entry.last_emitted_ns < kIntervalNs) return true;
++      entry.last_emitted_ns = now;
++      return false;
++    }
++    if (!entry.crtc && !unused) unused = &entry;
++  }
++  if (unused) {
++    unused->crtc = crtc;
++    unused->last_emitted_ns = now;
++  }
++  // First occurrence and full-cache unknown IDs are always forwarded.
++  return false;
++}
++
++}  // namespace tb132fu_hwc_warning
++#endif

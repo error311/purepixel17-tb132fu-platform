@@ -458,6 +458,98 @@ index e0cb8cf38135608304d450d706ee5eac62e28043..0400f37593bb9479c8336a4f7366cfcb
          <Preference
              android:key="game_controller_settings"
              android:title="@string/game_controller_settings_title"
+diff --git a/src/com/android/settings/SettingsApplication.java b/src/com/android/settings/SettingsApplication.java
+index 992d9dfba211eb2355a3b8076092fac53ce72fb0..477022c60e73a001754acb6feb6aee0cb7f11469 100644
+--- a/src/com/android/settings/SettingsApplication.java
++++ b/src/com/android/settings/SettingsApplication.java
+@@ -18,6 +18,7 @@ package com.android.settings;
+ 
+ import android.app.Application;
+ import android.content.Context;
++import android.content.pm.PackageItemInfo;
+ import android.content.pm.PackageManager;
+ import android.database.ContentObserver;
+ import android.hardware.fingerprint.FingerprintManager;
+@@ -78,6 +79,9 @@ public class SettingsApplication extends Application {
+     public void onCreate() {
+         super.onCreate();
+ 
++        // Force all loadLabel() calls to sanitize package labels
++        PackageItemInfo.forceSafeLabels();
++
+         if (Flags.catalyst()) {
+             CatalystFlagProviderFactory.INSTANCE.setProvider(
+                     new CatalystFlagProvider() {
+diff --git a/src/com/android/settings/Utils.java b/src/com/android/settings/Utils.java
+index cbabc4bcdc8e6c7d08ce70cbdf1425c599a9de54..03b2aaef74171e4329de118917521bd5dd7d158a 100644
+--- a/src/com/android/settings/Utils.java
++++ b/src/com/android/settings/Utils.java
+@@ -29,7 +29,6 @@ import static android.text.format.DateUtils.FORMAT_SHOW_DATE;
+ import static com.android.settings.password.ConfirmDeviceCredentialActivity.BIOMETRIC_PROMPT_AUTHENTICATORS;
+ import static com.android.settings.password.ConfirmDeviceCredentialActivity.BIOMETRIC_PROMPT_HIDE_BACKGROUND;
+ import static com.android.settings.password.ConfirmDeviceCredentialActivity.BIOMETRIC_PROMPT_NEGATIVE_BUTTON_TEXT;
+-import static com.android.settings.password.ConfirmDeviceCredentialActivity.EXTRA_DATA;
+ 
+ import android.app.ActionBar;
+ import android.app.Activity;
+@@ -1649,30 +1648,10 @@ public final class Utils extends com.android.settingslib.Utils {
+         final UserManager userManager = (UserManager) fragment.getContext().getSystemService(
+                 UserManager.class);
+         fragment.startActivityForResult(getIntentForBiometricAuthentication(fragment.getResources(),
+-                getEffectiveUserId(userManager, userId), hideBackground, null /* data */),
++                getEffectiveUserId(userManager, userId), hideBackground),
+                 requestCode);
+     }
+ 
+-    /**
+-     * Launch biometric prompt for mandatory biometrics. Call
+-     * {@link #requestBiometricAuthenticationForMandatoryBiometrics(Context, boolean, int)}
+-     * to check if all requirements for mandatory biometrics is satisfied
+-     * before launching biometric prompt.
+-     *
+-     * @param fragment       corresponding fragment of the surface
+-     * @param requestCode    for starting the new activity
+-     * @param userId         user id for the authentication request
+-     * @param hideBackground if the background activity screen needs to be hidden
+-     * @param data           additional info to returned to the activity after authentication
+-     *                       has ended
+-     */
+-    public static void launchBiometricPromptForMandatoryBiometrics(@NonNull Fragment fragment,
+-            int requestCode, int userId, boolean hideBackground, @Nullable Intent data) {
+-        final UserManager userManager = (UserManager) fragment.getContext().getSystemService(
+-                UserManager.class);
+-        fragment.startActivityForResult(getIntentForBiometricAuthentication(fragment.getResources(),
+-                getEffectiveUserId(userManager, userId), hideBackground, data), requestCode);
+-    }
+ 
+     /**
+      * Launch biometric prompt for mandatory biometrics. Call
+@@ -1690,7 +1669,7 @@ public final class Utils extends com.android.settingslib.Utils {
+         final UserManager userManager = activity.getSystemService(UserManager.class);
+         activity.startActivityForResult(getIntentForBiometricAuthentication(
+                 activity.getResources(), getEffectiveUserId(userManager, userId),
+-                hideBackground, null /* data */), requestCode);
++                hideBackground), requestCode);
+     }
+ 
+     /**
+@@ -1772,7 +1751,7 @@ public final class Utils extends com.android.settingslib.Utils {
+     }
+ 
+     private static Intent getIntentForBiometricAuthentication(Resources resources,
+-            int effectiveUserId, boolean hideBackground, @Nullable Intent data) {
++            int effectiveUserId, boolean hideBackground) {
+         final Intent intent = new Intent();
+         intent.putExtra(BIOMETRIC_PROMPT_AUTHENTICATORS,
+                 BiometricManager.Authenticators.IDENTITY_CHECK);
+@@ -1783,7 +1762,6 @@ public final class Utils extends com.android.settingslib.Utils {
+         intent.putExtra(ChooseLockSettingsHelper.EXTRA_KEY_ALLOW_ANY_USER, true);
+         intent.putExtra(EXTRA_USER_ID, effectiveUserId);
+         intent.putExtra(BIOMETRIC_PROMPT_HIDE_BACKGROUND, hideBackground);
+-        intent.putExtra(EXTRA_DATA, data);
+         intent.setClassName(SETTINGS_PACKAGE_NAME,
+                 ConfirmDeviceCredentialActivity.InternalActivity.class.getName());
+         return intent;
 diff --git a/src/com/android/settings/accounts/AccountDashboardFragment.java b/src/com/android/settings/accounts/AccountDashboardFragment.java
 index 8f037ac2a6c6b0bf379a5bb426635a4dd43520e5..ef64920ba4c037525d97c8ec266bcec4fb93aff8 100644
 --- a/src/com/android/settings/accounts/AccountDashboardFragment.java
@@ -484,6 +576,84 @@ index 8f037ac2a6c6b0bf379a5bb426635a4dd43520e5..ef64920ba4c037525d97c8ec266bcec4
      private static void buildAccountPreferenceControllers(
              Context context,
              DashboardFragment parent,
+diff --git a/src/com/android/settings/accounts/AddAccountSettings.java b/src/com/android/settings/accounts/AddAccountSettings.java
+index 85e942b199058c68a9eaa025deec49b8d3190ea6..34f87f1a3521eac075c8773db22da9d5296804d0 100644
+--- a/src/com/android/settings/accounts/AddAccountSettings.java
++++ b/src/com/android/settings/accounts/AddAccountSettings.java
+@@ -16,6 +16,7 @@
+ 
+ package com.android.settings.accounts;
+ 
++import static android.app.ActivityOptions.MODE_BACKGROUND_ACTIVITY_START_ALLOW_IF_VISIBLE;
+ import static android.content.Intent.EXTRA_USER;
+ 
+ import android.accounts.AccountManager;
+@@ -24,6 +25,7 @@ import android.accounts.AccountManagerFuture;
+ import android.accounts.AuthenticatorException;
+ import android.accounts.OperationCanceledException;
+ import android.app.Activity;
++import android.app.ActivityOptions;
+ import android.app.PendingIntent;
+ import android.content.ComponentName;
+ import android.content.Context;
+@@ -94,6 +96,12 @@ public class AddAccountSettings extends Activity {
+                 //bundle.keySet();
+                 Intent intent = (Intent) bundle.get(AccountManager.KEY_INTENT);
+                 if (intent != null) {
++                    if (!mIsVisible) {
++                        Log.w(TAG, "Activity is not visible, dropping AddAccount intent launch.");
++                        return;
++                    } else {
++                        Log.v(TAG, "Activity is visible, launching AddAccount intent launch.");
++                    }
+                     done = false;
+                     Bundle addAccountOptions = new Bundle();
+                     addAccountOptions.putParcelable(KEY_CALLER_IDENTITY, mPendingIntent);
+@@ -103,8 +111,13 @@ public class AddAccountSettings extends Activity {
+                     intent.putExtras(addAccountOptions)
+                             .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                             .addFlags(Intent.FLAG_ACTIVITY_CLEAR_TASK);
+-                    startActivityForResultAsUser(
+-                            new Intent(intent), ADD_ACCOUNT_REQUEST, mUserHandle);
++                    ActivityOptions options = ActivityOptions.makeBasic()
++                            .setPendingIntentCreatorBackgroundActivityStartMode(
++                                     MODE_BACKGROUND_ACTIVITY_START_ALLOW_IF_VISIBLE)
++                            .setPendingIntentBackgroundActivityStartMode(
++                                    MODE_BACKGROUND_ACTIVITY_START_ALLOW_IF_VISIBLE);
++                    startActivityForResultAsUser(new Intent(intent), ADD_ACCOUNT_REQUEST,
++                            options.toBundle(), mUserHandle);
+                 } else {
+                     setResult(RESULT_OK);
+                     if (mPendingIntent != null) {
+@@ -130,6 +143,7 @@ public class AddAccountSettings extends Activity {
+ 
+     private boolean mAddAccountCalled = false;
+     private UserHandle mUserHandle;
++    private boolean mIsVisible = false;
+ 
+     @Override
+     public void onCreate(Bundle savedInstanceState) {
+@@ -176,6 +190,20 @@ public class AddAccountSettings extends Activity {
+         }
+     }
+ 
++    @Override
++    protected void onStart() {
++        super.onStart();
++        Log.v(TAG, "onStart");
++        mIsVisible = true;
++    }
++
++    @Override
++    protected void onStop() {
++        super.onStop();
++        Log.v(TAG, "onStop");
++        mIsVisible = false;
++    }
++
+     @Override
+     public void onActivityResult(int requestCode, int resultCode, Intent data) {
+         switch (requestCode) {
 diff --git a/src/com/android/settings/applications/autofill/PasswordsPreferenceController.java b/src/com/android/settings/applications/autofill/PasswordsPreferenceController.java
 index 73fef1bcedc0b7c1993d0471f46499b197806443..0c141b6bbfe025691927fdeacd2f907d15984266 100644
 --- a/src/com/android/settings/applications/autofill/PasswordsPreferenceController.java
@@ -501,6 +671,83 @@ index 73fef1bcedc0b7c1993d0471f46499b197806443..0c141b6bbfe025691927fdeacd2f907d
  
          replaceEnterpriseStringTitle(screen, "auto_sync_personal_account_data",
                  AUTO_SYNC_PERSONAL_DATA, R.string.account_settings_menu_auto_sync_personal);
+diff --git a/src/com/android/settings/applications/specialaccess/deviceadmin/DeviceAdminAdd.java b/src/com/android/settings/applications/specialaccess/deviceadmin/DeviceAdminAdd.java
+index 1425122feab348e63db6bd371fd97ad9bf6215c2..f6bb3f06bfe6324a1db7c48fa2f453d4417c79ef 100644
+--- a/src/com/android/settings/applications/specialaccess/deviceadmin/DeviceAdminAdd.java
++++ b/src/com/android/settings/applications/specialaccess/deviceadmin/DeviceAdminAdd.java
+@@ -661,7 +661,7 @@ public class DeviceAdminAdd extends CollapsingToolbarBaseActivity {
+         mAdminName.setText(mDeviceAdmin.loadLabel(getPackageManager()));
+         try {
+             mAdminDescription.setText(
+-                    mDeviceAdmin.loadDescription(getPackageManager()));
++                    mDeviceAdmin.loadDescriptionSafe(getPackageManager()));
+             mAdminDescription.setVisibility(View.VISIBLE);
+         } catch (Resources.NotFoundException e) {
+             mAdminDescription.setVisibility(View.GONE);
+diff --git a/src/com/android/settings/applications/specialaccess/deviceadmin/DeviceAdminListItem.java b/src/com/android/settings/applications/specialaccess/deviceadmin/DeviceAdminListItem.java
+index f7dff2e2d7bc95739582f9fba602255c1219c405..99be343e918136d104e570857f2d0adef55f19e6 100644
+--- a/src/com/android/settings/applications/specialaccess/deviceadmin/DeviceAdminListItem.java
++++ b/src/com/android/settings/applications/specialaccess/deviceadmin/DeviceAdminListItem.java
+@@ -46,7 +46,7 @@ class DeviceAdminListItem implements Comparable<DeviceAdminListItem> {
+         final PackageManager pm = context.getPackageManager();
+         mName = mInfo.loadLabel(pm);
+         try {
+-            mDescription = mInfo.loadDescription(pm);
++            mDescription = mInfo.loadDescriptionSafe(pm);
+         } catch (Resources.NotFoundException exception) {
+             Log.w(TAG, "Setting description to null because can't find resource: " + mKey);
+         }
+diff --git a/src/com/android/settings/biometrics/combination/BiometricsSettingsBase.java b/src/com/android/settings/biometrics/combination/BiometricsSettingsBase.java
+index 4b45ab10c8f62d9524410692818eb51cf0dd4e7d..f95291e8bc860d188ed8bc80ba357bb771614cac 100644
+--- a/src/com/android/settings/biometrics/combination/BiometricsSettingsBase.java
++++ b/src/com/android/settings/biometrics/combination/BiometricsSettingsBase.java
+@@ -42,6 +42,7 @@ import androidx.annotation.VisibleForTesting;
+ import androidx.preference.Preference;
+ 
+ import com.android.settings.R;
++import com.android.settings.SettingsActivity;
+ import com.android.settings.Utils;
+ import com.android.settings.biometrics.BiometricEnrollBase;
+ import com.android.settings.biometrics.BiometricStatusPreferenceController;
+@@ -80,6 +81,7 @@ public abstract class BiometricsSettingsBase extends DashboardFragment {
+ 
+     protected int mUserId;
+     protected long mGkPwHandle;
++    private boolean mAllowInternalExtras;
+     private boolean mConfirmCredential;
+     private boolean mBiometricsAuthenticationRequested;
+     @Nullable private FaceManager mFaceManager;
+@@ -105,8 +107,18 @@ public abstract class BiometricsSettingsBase extends DashboardFragment {
+     @Override
+     public void onAttach(Context context) {
+         super.onAttach(context);
+-        mUserId = getActivity().getIntent().getIntExtra(Intent.EXTRA_USER_ID,
+-                UserHandle.myUserId());
++        mUserId = UserHandle.myUserId();
++        mAllowInternalExtras = false;
++
++        final Activity hostActivity = getActivity();
++        if (hostActivity instanceof SettingsActivity) {
++            final SettingsActivity activity = (SettingsActivity) hostActivity;
++            final String callingPackage = activity.getInitialCallingPackage();
++            if (TextUtils.equals(callingPackage, activity.getPackageName())) {
++                mAllowInternalExtras = true;
++                mUserId = activity.getIntent().getIntExtra(Intent.EXTRA_USER_ID, mUserId);
++            }
++        }
+     }
+ 
+     @Override
+@@ -115,7 +127,8 @@ public abstract class BiometricsSettingsBase extends DashboardFragment {
+         mFaceManager = Utils.getFaceManagerOrNull(getActivity());
+         mFingerprintManager = Utils.getFingerprintManagerOrNull(getActivity());
+ 
+-        if (BiometricUtils.containsGatekeeperPasswordHandle(getIntent())) {
++        if (mAllowInternalExtras
++                && BiometricUtils.containsGatekeeperPasswordHandle(getIntent())) {
+             mGkPwHandle = BiometricUtils.getGatekeeperPasswordHandle(getIntent());
+         }
+ 
 diff --git a/src/com/android/settings/biometrics/face/FaceSettings.java b/src/com/android/settings/biometrics/face/FaceSettings.java
 index 12f54f11a5dd8893f4f8338dca265fca67c75fc0..2cc13b01b338bb539f4bcf1e17242e2b6a66bc12 100644
 --- a/src/com/android/settings/biometrics/face/FaceSettings.java
@@ -514,6 +761,108 @@ index 12f54f11a5dd8893f4f8338dca265fca67c75fc0..2cc13b01b338bb539f4bcf1e17242e2b
                  startActivityForResult(intent, CHOOSE_LOCK_GENERIC_REQUEST);
              }
          } else {
+diff --git a/src/com/android/settings/biometrics/fingerprint/FingerprintSettings.java b/src/com/android/settings/biometrics/fingerprint/FingerprintSettings.java
+index 586b0fbf966d68fa0fe9b5ccdb4b47947b7b7b36..fd262f1c8e25466d304ee1badc5fcb9e3fa6a9c0 100644
+--- a/src/com/android/settings/biometrics/fingerprint/FingerprintSettings.java
++++ b/src/com/android/settings/biometrics/fingerprint/FingerprintSettings.java
+@@ -294,6 +294,8 @@ public class FingerprintSettings extends SubSettings {
+                 "biometrics_authentication_requested";
+         private static final String KEY_BIOMETRICS_USE_FINGERPRINT_TO_CATEGORY =
+                 "biometric_settings_use_fingerprint_to";
++        private static final String KEY_GK_PW_HANDLE =
++                "gk_pw_handle";
+ 
+         private static final int MSG_REFRESH_FINGERPRINT_TEMPLATES = 1000;
+         private static final int MSG_FINGER_AUTH_SUCCESS = 1001;
+@@ -348,6 +350,7 @@ public class FingerprintSettings extends SubSettings {
+         private boolean mHasRunChallengeInvoker = false;
+ 
+         private long mChallenge;
++        private long mGkPwHandle;
+ 
+         private static final String TAG_AUTHENTICATE_SIDECAR = "authenticate_sidecar";
+         private static final String TAG_REMOVAL_SIDECAR = "removal_sidecar";
+@@ -637,6 +640,7 @@ public class FingerprintSettings extends SubSettings {
+                         mHasFirstEnrolled);
+                 mBiometricsAuthenticationRequested = savedInstanceState.getBoolean(
+                         KEY_BIOMETRICS_AUTHENTICATION_REQUESTED);
++                mGkPwHandle = savedInstanceState.getLong(KEY_GK_PW_HANDLE);
+             }
+ 
+             // (mLaunchedConfirm or mIsEnrolling) means that we are waiting an activity result.
+@@ -1195,6 +1199,7 @@ public class FingerprintSettings extends SubSettings {
+             outState.putBoolean(KEY_HAS_RUN_CHALLENGE_INVOKER, mHasRunChallengeInvoker);
+             outState.putBoolean(KEY_BIOMETRICS_AUTHENTICATION_REQUESTED,
+                     mBiometricsAuthenticationRequested);
++            outState.putLong(KEY_GK_PW_HANDLE, mGkPwHandle);
+         }
+ 
+         @Override
+@@ -1358,6 +1363,7 @@ public class FingerprintSettings extends SubSettings {
+                 if (resultCode == RESULT_FINISHED || resultCode == RESULT_OK) {
+                     runChallengeGeneratedInvokers();
+                     if (BiometricUtils.containsGatekeeperPasswordHandle(data)) {
++                        mGkPwHandle = BiometricUtils.getGatekeeperPasswordHandle(data);
+                         final Utils.BiometricStatus biometricAuthStatus =
+                                 Utils.requestBiometricAuthenticationForMandatoryBiometrics(
+                                         getActivity(),
+@@ -1366,9 +1372,9 @@ public class FingerprintSettings extends SubSettings {
+                         if (biometricAuthStatus != Utils.BiometricStatus.NOT_ACTIVE) {
+                             Utils.launchBiometricPromptForMandatoryBiometrics(this,
+                                     BIOMETRIC_AUTH_REQUEST,
+-                                    mUserId, true /* hideBackground */, data);
++                                    mUserId, true /* hideBackground */);
+                         } else {
+-                            handleAuthenticationSuccessful(data);
++                            handleAuthenticationSuccessful(mGkPwHandle);
+                         }
+                     } else {
+                         Log.d(TAG, "Data null or GK PW missing");
+@@ -1423,7 +1429,11 @@ public class FingerprintSettings extends SubSettings {
+             } else if (requestCode == BIOMETRIC_AUTH_REQUEST) {
+                 mBiometricsAuthenticationRequested = false;
+                 if (resultCode == RESULT_OK) {
+-                    handleAuthenticationSuccessful(data);
++                    if (mGkPwHandle == 0L) {
++                        Log.e(TAG, "Gatekeeper password not set.");
++                    } else {
++                        handleAuthenticationSuccessful(mGkPwHandle);
++                    }
+                 } else {
+                     if (resultCode
+                             == ConfirmDeviceCredentialActivity.BIOMETRIC_LOCKOUT_ERROR_RESULT) {
+@@ -1479,7 +1489,7 @@ public class FingerprintSettings extends SubSettings {
+             }
+         }
+ 
+-        private void handleAuthenticationSuccessful(Intent data) {
++        private void handleAuthenticationSuccessful(long gkPwHandle) {
+             if (!mHasFirstEnrolled && !mIsEnrolling) {
+                 final Activity activity = getActivity();
+                 if (activity != null) {
+@@ -1494,8 +1504,7 @@ public class FingerprintSettings extends SubSettings {
+                 // Token and challenge will be updated later through the activity result
+                 // of AUTO_ADD_FIRST_FINGERPRINT_REQUEST.
+                 mIsEnrolling = true;
+-                addFirstFingerprint(
+-                        BiometricUtils.getGatekeeperPasswordHandle(data));
++                addFirstFingerprint(gkPwHandle);
+             } else {
+                 mFingerprintManager.generateChallenge(mUserId,
+                         (sensorId, userId, challenge) -> {
+@@ -1509,10 +1518,10 @@ public class FingerprintSettings extends SubSettings {
+                             final GatekeeperPasswordProvider provider =
+                                     new GatekeeperPasswordProvider(
+                                             new LockPatternUtils(activity));
+-                            mToken = provider.requestGatekeeperHat(data, challenge,
++                            mToken = provider.requestGatekeeperHat(gkPwHandle, challenge,
+                                     mUserId);
+                             mChallenge = challenge;
+-                            provider.removeGatekeeperPasswordHandle(data, false);
++                            provider.removeGatekeeperPasswordHandle(gkPwHandle);
+                             updateAddPreference();
+                         });
+             }
 diff --git a/src/com/android/settings/core/gateway/SettingsGateway.java b/src/com/android/settings/core/gateway/SettingsGateway.java
 index 2a05a30620ce5852437602d2bf2370f645463f55..0f069143e8bd3914eac23a5fce7eb299e3db7b6d 100644
 --- a/src/com/android/settings/core/gateway/SettingsGateway.java
@@ -1708,6 +2057,34 @@ index 0000000000000000000000000000000000000000..ff10b15dcda4d433b13bec8b7cd873b9
 +            get() = SettingsSecureStore.get(this).apply { setDefaultValue(KEY, true) }
 +    }
 +}
+diff --git a/src/com/android/settings/display/darkmode/DarkModeSchedulePreference.kt b/src/com/android/settings/display/darkmode/DarkModeSchedulePreference.kt
+index 9613f9a899464b60801956bbf95f00f1f7fceaf9..bb8f9e46500cb23a927745d47c81de6a99f1f311 100644
+--- a/src/com/android/settings/display/darkmode/DarkModeSchedulePreference.kt
++++ b/src/com/android/settings/display/darkmode/DarkModeSchedulePreference.kt
+@@ -131,7 +131,6 @@ class DarkModeSchedulePreference(
+ 
+             if (locationManager?.lastLocation == null) {
+                 TwilightLocationDialog.showLocationPending(context)
+-                return false
+             }
+         }
+         preference.setValue(newValue as String)
+diff --git a/src/com/android/settings/display/darkmode/DarkModeScheduleStorage.kt b/src/com/android/settings/display/darkmode/DarkModeScheduleStorage.kt
+index dccafbfb3fe85a24cad35182cbff35c223c5d39e..45de513c469ec1a603570f59ea19cb5c29bc9d6d 100644
+--- a/src/com/android/settings/display/darkmode/DarkModeScheduleStorage.kt
++++ b/src/com/android/settings/display/darkmode/DarkModeScheduleStorage.kt
+@@ -69,10 +69,7 @@ class DarkModeScheduleStorage(private val context: Context) :
+             }
+             context.getString(R.string.dark_ui_auto_mode_auto) -> {
+                 val locationManager = context.getSystemService(LocationManager::class.java)
+-                if (
+-                    locationManager?.isLocationEnabled == true &&
+-                        locationManager.lastLocation != null
+-                ) {
++                if (locationManager?.isLocationEnabled == true) {
+                     uiModeManager.nightMode = UiModeManager.MODE_NIGHT_AUTO
+                 }
+             }
 diff --git a/src/com/android/settings/fuelgauge/BatteryHealthDetailPreferenceController.java b/src/com/android/settings/fuelgauge/BatteryHealthDetailPreferenceController.java
 new file mode 100644
 index 0000000000000000000000000000000000000000..e496d0be8133260dcd15ceb2d35bb0847ebda3c9
@@ -2093,28 +2470,124 @@ index 0000000000000000000000000000000000000000..dbaf8cc0733524b0bfe998cb1d36f9ad
 +        LocalePicker.updateLocale(locale);
 +    }
 +}
+diff --git a/src/com/android/settings/nfc/PaymentDefaultDialog.java b/src/com/android/settings/nfc/PaymentDefaultDialog.java
+index d333b3da6ac2bbc70d41b4c33d8653459ddc358a..d556b6df9294c7d12db8ad65b26fb73b44ea7684 100644
+--- a/src/com/android/settings/nfc/PaymentDefaultDialog.java
++++ b/src/com/android/settings/nfc/PaymentDefaultDialog.java
+@@ -58,14 +58,7 @@ public final class PaymentDefaultDialog extends AlertActivity implements
+         ComponentName component = intent.getParcelableExtra(
+                 CardEmulation.EXTRA_SERVICE_COMPONENT);
+         String category = intent.getStringExtra(CardEmulation.EXTRA_CATEGORY);
+-        UserHandle userHandle = intent.getParcelableExtra(Intent.EXTRA_USER);
+-
+-        int userId;
+-        if (userHandle == null) {
+-            userId = UserHandle.myUserId();
+-        } else {
+-            userId = userHandle.getIdentifier();
+-        }
++        int userId = UserHandle.myUserId();
+ 
+         setResult(RESULT_CANCELED);
+         if (!buildDialog(component, category, userId)) {
+diff --git a/src/com/android/settings/password/ConfirmDeviceCredentialActivity.java b/src/com/android/settings/password/ConfirmDeviceCredentialActivity.java
+index 508b833ced2a302f1cfaa49edd024a55f7674bbd..240e80d09d240fcd07e09090d2b979440ce09d1a 100644
+--- a/src/com/android/settings/password/ConfirmDeviceCredentialActivity.java
++++ b/src/com/android/settings/password/ConfirmDeviceCredentialActivity.java
+@@ -74,6 +74,9 @@ public class ConfirmDeviceCredentialActivity extends FragmentActivity {
+ 
+     private static final String TAG_BIOMETRIC_FRAGMENT = "fragment";
+ 
++    private static final String CONFIRM_REMOTE_DEVICE_CREDENTIAL_ACTIVITY_ALIAS =
++            "com.android.settings.ConfirmRemoteDeviceCredentialActivity";
++
+     /** Use this extra value to provide a custom logo for the biometric prompt. **/
+     public static final String CUSTOM_BIOMETRIC_PROMPT_LOGO_RES_ID_KEY = "custom_logo_res_id";
+     /** Use this extra value to provide a custom logo description for the biometric prompt. **/
+@@ -84,7 +87,6 @@ public class ConfirmDeviceCredentialActivity extends FragmentActivity {
+             "biometric_prompt_negative_button_text";
+     public static final String BIOMETRIC_PROMPT_HIDE_BACKGROUND =
+             "biometric_prompt_hide_background";
+-    public static final String EXTRA_DATA = "extra_data";
+     public static final int BIOMETRIC_LOCKOUT_ERROR_RESULT = 100;
+ 
+     public static class InternalActivity extends ConfirmDeviceCredentialActivity {
+@@ -109,7 +111,6 @@ public class ConfirmDeviceCredentialActivity extends FragmentActivity {
+     private boolean mGoingToBackground;
+     private boolean mWaitingForBiometricCallback;
+     private int mBiometricsAuthenticators;
+-    private Intent mIntentData;
+ 
+     private Executor mExecutor = (runnable -> {
+         mHandler.post(runnable);
+@@ -156,7 +157,7 @@ public class ConfirmDeviceCredentialActivity extends FragmentActivity {
+                         ConfirmDeviceCredentialActivity.this);
+             }
+ 
+-            setResult(Activity.RESULT_OK, mIntentData);
++            setResult(Activity.RESULT_OK);
+             finish();
+         }
+ 
+@@ -205,7 +206,6 @@ public class ConfirmDeviceCredentialActivity extends FragmentActivity {
+         mBiometricsAuthenticators = intent.getIntExtra(BIOMETRIC_PROMPT_AUTHENTICATORS,
+                 BiometricManager.Authenticators.DEVICE_CREDENTIAL
+                         | BiometricManager.Authenticators.BIOMETRIC_WEAK);
+-        mIntentData = intent.getParcelableExtra(EXTRA_DATA, Intent.class);
+         final String negativeButtonText = intent.getStringExtra(
+                 BIOMETRIC_PROMPT_NEGATIVE_BUTTON_TEXT);
+         final boolean frp =
+@@ -215,6 +215,19 @@ public class ConfirmDeviceCredentialActivity extends FragmentActivity {
+                         .equals(intent.getAction());
+         final boolean remoteValidation =
+                 KeyguardManager.ACTION_CONFIRM_REMOTE_DEVICE_CREDENTIAL.equals(intent.getAction());
++
++        // Remote validation must use the alias to avoid bypassing permission checks
++        if (remoteValidation) {
++            final ComponentName componentName = intent.getComponent();
++            if (componentName == null || !CONFIRM_REMOTE_DEVICE_CREDENTIAL_ACTIVITY_ALIAS
++                    .equals(componentName.getClassName())) {
++                Log.w(TAG, "Caller bypassing alias for action: "
++                        + KeyguardManager.ACTION_CONFIRM_REMOTE_DEVICE_CREDENTIAL);
++                finish();
++                return;
++            }
++        }
++
+         mTaskOverlay = isInternalActivity()
+                 && intent.getBooleanExtra(KeyguardManager.EXTRA_FORCE_TASK_OVERLAY, false);
+         final boolean prepareRepairMode =
 diff --git a/src/com/android/settings/tb132fu/Tb132fuPenPreferenceController.java b/src/com/android/settings/tb132fu/Tb132fuPenPreferenceController.java
 new file mode 100644
-index 0000000000000000000000000000000000000000..f365ad9aa264705cb38e156b4759737956407c4f
+index 0000000000000000000000000000000000000000..ef9a41b66a60a406499861fe4605d0c625029a30
 --- /dev/null
 +++ b/src/com/android/settings/tb132fu/Tb132fuPenPreferenceController.java
-@@ -0,0 +1,123 @@
+@@ -0,0 +1,218 @@
 +/*
 + * Copyright (C) 2026 The Android Open Source Project
 + * SPDX-License-Identifier: Apache-2.0
 + */
 +package com.android.settings.tb132fu;
 +
++import android.annotation.SuppressLint;
++import android.bluetooth.BluetoothAdapter;
++import android.bluetooth.BluetoothDevice;
++import android.bluetooth.BluetoothManager;
++import android.bluetooth.BluetoothProfile;
 +import android.content.ActivityNotFoundException;
++import android.content.BroadcastReceiver;
 +import android.content.ComponentName;
 +import android.content.Context;
 +import android.content.Intent;
++import android.content.IntentFilter;
 +import android.content.pm.PackageManager;
 +import android.database.ContentObserver;
++import android.os.FileUtils;
 +import android.os.Handler;
 +import android.os.Looper;
 +import android.os.UserHandle;
 +import android.provider.Settings;
++import android.util.Log;
 +import android.widget.Toast;
 +
 +import androidx.preference.Preference;
@@ -2126,15 +2599,30 @@ index 0000000000000000000000000000000000000000..f365ad9aa264705cb38e156b47597379
 +import com.android.settingslib.core.lifecycle.events.OnStart;
 +import com.android.settingslib.core.lifecycle.events.OnStop;
 +
++import java.io.File;
++import java.io.IOException;
++
 +/** Exposes Lenovo Precision Pen status and settings in System > Interaction. */
 +public final class Tb132fuPenPreferenceController extends BasePreferenceController
 +        implements LifecycleObserver, OnStart, OnStop {
 +    private static final String SETTING_PEN_ATTACHED = "tb132fu_pen_attached";
 +    private static final String SETTING_PEN_LEVEL = "tb132fu_pen_battery_level";
++    private static final File PEN_CHARGER = new File("/sys/devices/virtual/misc/ctn730");
++    private static final String TAG = "Tb132fuPenPreference";
++    private static final String PEN_BLUETOOTH_NAME = "Lenovo Precision Pen 3";
 +    private static final ComponentName LENOVO_PEN_SETTINGS =
 +            new ComponentName("com.lenovo.penservice", "com.lenovo.pen.bt.ui.BtSettingsActivity");
 +
 +    private Preference mPreference;
++    private boolean mBatteryReceiverRegistered;
++    private final BroadcastReceiver mBatteryReceiver = new BroadcastReceiver() {
++        @Override
++        public void onReceive(Context context, Intent intent) {
++            if (BluetoothDevice.ACTION_BATTERY_LEVEL_CHANGED.equals(intent.getAction())) {
++                updateState(mPreference);
++            }
++        }
++    };
 +    private final ContentObserver mPenStateObserver =
 +            new ContentObserver(new Handler(Looper.getMainLooper())) {
 +                @Override
@@ -2184,13 +2672,73 @@ index 0000000000000000000000000000000000000000..f365ad9aa264705cb38e156b47597379
 +            preference.setSummary(R.string.tb132fu_pen_not_connected);
 +            return;
 +        }
-+        final int level =
-+                Settings.Secure.getIntForUser(
-+                        mContext.getContentResolver(), SETTING_PEN_LEVEL, -1, user);
++        final int level = getPenBatteryLevel();
 +        preference.setSummary(
 +                level >= 0 && level <= 100
 +                        ? mContext.getString(R.string.tb132fu_pen_connected_level, level)
 +                        : mContext.getString(R.string.tb132fu_pen_connected));
++    }
++
++    @SuppressLint("MissingPermission")
++    private int getPenBatteryLevel() {
++        final int nativeLevel = getNativePenBatteryLevel();
++        if (nativeLevel >= 0) {
++            return nativeLevel;
++        }
++        final BluetoothManager manager = mContext.getSystemService(BluetoothManager.class);
++        if (manager == null) {
++            return BluetoothDevice.BATTERY_LEVEL_UNKNOWN;
++        }
++        try {
++            BluetoothDevice pen = null;
++            for (BluetoothDevice device : manager.getConnectedDevices(BluetoothProfile.GATT)) {
++                if (PEN_BLUETOOTH_NAME.equals(device.getName())) {
++                    if (pen != null) {
++                        return BluetoothDevice.BATTERY_LEVEL_UNKNOWN;
++                    }
++                    pen = device;
++                }
++            }
++            if (pen == null) {
++                final BluetoothAdapter adapter = manager.getAdapter();
++                if (adapter == null) {
++                    return BluetoothDevice.BATTERY_LEVEL_UNKNOWN;
++                }
++                for (BluetoothDevice device : adapter.getBondedDevices()) {
++                    if (PEN_BLUETOOTH_NAME.equals(device.getName())) {
++                        if (pen != null) {
++                            return BluetoothDevice.BATTERY_LEVEL_UNKNOWN;
++                        }
++                        pen = device;
++                    }
++                }
++            }
++            return pen != null ? pen.getBatteryLevel() : BluetoothDevice.BATTERY_LEVEL_UNKNOWN;
++        } catch (SecurityException exception) {
++            Log.w(TAG, "Cannot read pen Bluetooth battery", exception);
++            return BluetoothDevice.BATTERY_LEVEL_UNKNOWN;
++        }
++    }
++
++    private int getNativePenBatteryLevel() {
++        // The charger invalidates LEVEL when the pen detaches. Read that current
++        // attachment instead of presenting a persisted percentage as a live value.
++        // These are software status reads; they do not start charging or Bluetooth.
++        try {
++            if (!"1".equals(readChargerValue("attached"))
++                    || !"detected".equals(readChargerValue("status"))) {
++                return BluetoothDevice.BATTERY_LEVEL_UNKNOWN;
++            }
++            final int level = Integer.parseInt(readChargerValue("level"));
++            return level >= 0 && level <= 100 && "1".equals(readChargerValue("attached"))
++                    ? level : BluetoothDevice.BATTERY_LEVEL_UNKNOWN;
++        } catch (IOException | NumberFormatException | SecurityException exception) {
++            return BluetoothDevice.BATTERY_LEVEL_UNKNOWN;
++        }
++    }
++
++    private static String readChargerValue(String name) throws IOException {
++        return FileUtils.readTextFile(new File(PEN_CHARGER, name), 16, null).trim();
 +    }
 +
 +    @Override
@@ -2215,11 +2763,22 @@ index 0000000000000000000000000000000000000000..f365ad9aa264705cb38e156b47597379
 +        mContext.getContentResolver()
 +                .registerContentObserver(
 +                        Settings.Secure.getUriFor(SETTING_PEN_LEVEL), false, mPenStateObserver);
++        if (!mBatteryReceiverRegistered) {
++            mContext.registerReceiver(mBatteryReceiver,
++                    new IntentFilter(BluetoothDevice.ACTION_BATTERY_LEVEL_CHANGED),
++                    Context.RECEIVER_EXPORTED);
++            mBatteryReceiverRegistered = true;
++        }
++        updateState(mPreference);
 +    }
 +
 +    @Override
 +    public void onStop() {
 +        mContext.getContentResolver().unregisterContentObserver(mPenStateObserver);
++        if (mBatteryReceiverRegistered) {
++            mContext.unregisterReceiver(mBatteryReceiver);
++            mBatteryReceiverRegistered = false;
++        }
 +    }
 +}
 diff --git a/src/com/android/settings/tb132fu/Tb132fuPogoPreferenceController.java b/src/com/android/settings/tb132fu/Tb132fuPogoPreferenceController.java
@@ -2481,6 +3040,23 @@ index 0000000000000000000000000000000000000000..4468ad72aac901f998dee93178c8dee9
 +        return "tb132fu".equalsIgnoreCase(device) || "tb132fu".equalsIgnoreCase(vendorDevice);
 +    }
 +}
+diff --git a/src/com/android/settings/users/AppRestrictionsFragment.java b/src/com/android/settings/users/AppRestrictionsFragment.java
+index f416c617e2c1667b0a322c916e8cdc663dd6cc3f..999c43041fdd540a68821209b726bae78e81d811 100644
+--- a/src/com/android/settings/users/AppRestrictionsFragment.java
++++ b/src/com/android/settings/users/AppRestrictionsFragment.java
+@@ -726,6 +726,12 @@ public class AppRestrictionsFragment extends SettingsPreferenceFragment implemen
+             // that were used to do the vetting, since that's as much as we've verified is safe.
+             vettedIntent.setComponent(activityInfo.getComponentName());
+             vettedIntent.setPackage(activityInfo.packageName);
++            vettedIntent.removeFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION
++                    | Intent.FLAG_GRANT_WRITE_URI_PERMISSION
++                    | Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION
++                    | Intent.FLAG_GRANT_PREFIX_URI_PERMISSION);
++            vettedIntent.setData(null);
++            vettedIntent.setClipData(null);
+             return vettedIntent;
+         }
+     }
 diff --git a/tests/robotests/src/com/android/settings/DisplaySettingsTest.java b/tests/robotests/src/com/android/settings/DisplaySettingsTest.java
 index 2947ee3c7c0d26f63e8e6947f036255be403b02a..f6741b4d31cd2c764b52d06de28c3b3a079ea4ba 100644
 --- a/tests/robotests/src/com/android/settings/DisplaySettingsTest.java
@@ -2543,6 +3119,124 @@ index d3c2536a9e9aedc17949620bc50cf070a10314da..85ec2d919e923430cf86e076f0e0ffeb
 +        assertThat(passwordsCategory).isNotNull();
 +    }
  }
+diff --git a/tests/robotests/src/com/android/settings/applications/specialaccess/deviceadmin/DeviceAdminListItemTest.java b/tests/robotests/src/com/android/settings/applications/specialaccess/deviceadmin/DeviceAdminListItemTest.java
+index 7392fb1376a930b16a2fcfc341d90227c7b7a502..d51a9b649baa5c1e2c103839be8608262364a1df 100644
+--- a/tests/robotests/src/com/android/settings/applications/specialaccess/deviceadmin/DeviceAdminListItemTest.java
++++ b/tests/robotests/src/com/android/settings/applications/specialaccess/deviceadmin/DeviceAdminListItemTest.java
+@@ -19,6 +19,8 @@ package com.android.settings.applications.specialaccess.deviceadmin;
+ import static com.google.common.truth.Truth.assertThat;
+ 
+ import static org.mockito.ArgumentMatchers.any;
++import static org.mockito.Mockito.never;
++import static org.mockito.Mockito.verify;
+ import static org.mockito.Mockito.when;
+ 
+ import android.app.admin.DeviceAdminInfo;
+@@ -60,7 +62,9 @@ public class DeviceAdminListItemTest {
+         when(mDeviceAdminInfo.getActivityInfo()).thenReturn(new ActivityInfo());
+         mDeviceAdminInfo.getActivityInfo().applicationInfo = new ApplicationInfo();
+         when(mDeviceAdminInfo.loadLabel(any(PackageManager.class))).thenReturn(label);
+-        when(mDeviceAdminInfo.loadDescription(any(PackageManager.class))).thenReturn(description);
++        verify(mDeviceAdminInfo, never()).loadDescription(any(PackageManager.class));
++        when(mDeviceAdminInfo.loadDescriptionSafe(any(PackageManager.class)))
++                .thenReturn(description);
+         when(mDeviceAdminInfo.loadIcon(any(PackageManager.class)))
+                 .thenReturn(new ColorDrawable(Color.BLUE));
+         when(mDeviceAdminInfo.getComponent()).thenReturn(cn);
+diff --git a/tests/robotests/src/com/android/settings/biometrics/combination/CombinedBiometricProfileSettingsTest.java b/tests/robotests/src/com/android/settings/biometrics/combination/CombinedBiometricProfileSettingsTest.java
+index 9d215a01d5f308976859727062b5ce3b29bfe0cd..954de3e968611397b656d3fec1979f60bc36585c 100644
+--- a/tests/robotests/src/com/android/settings/biometrics/combination/CombinedBiometricProfileSettingsTest.java
++++ b/tests/robotests/src/com/android/settings/biometrics/combination/CombinedBiometricProfileSettingsTest.java
+@@ -41,6 +41,7 @@ import android.hardware.biometrics.BiometricManager;
+ import android.hardware.face.FaceManager;
+ import android.hardware.fingerprint.FingerprintManager;
+ import android.os.Bundle;
++import android.os.UserHandle;
+ import android.platform.test.flag.junit.SetFlagsRule;
+ import android.util.AndroidRuntimeException;
+ import android.view.LayoutInflater;
+@@ -57,12 +58,14 @@ import androidx.preference.PreferenceScreen;
+ import androidx.test.core.app.ApplicationProvider;
+ 
+ import com.android.settings.R;
++import com.android.settings.SettingsActivity;
+ import com.android.settings.biometrics.face.FaceStatusPreferenceController;
+ import com.android.settings.biometrics.fingerprint.FingerprintStatusPreferenceController;
+ import com.android.settings.password.ChooseLockSettingsHelper;
+ import com.android.settings.password.ConfirmDeviceCredentialActivity;
+ import com.android.settings.testutils.FakeFeatureFactory;
+ import com.android.settings.testutils.shadow.ShadowFragment;
++import com.android.settings.testutils.shadow.ShadowPasswordUtils;
+ import com.android.settings.testutils.shadow.ShadowSettingsPreferenceFragment;
+ import com.android.settings.testutils.shadow.ShadowUtils;
+ import com.android.settingslib.core.AbstractPreferenceController;
+@@ -87,7 +90,8 @@ import java.util.List;
+ import java.util.Map;
+ 
+ @RunWith(RobolectricTestRunner.class)
+-@Config(shadows = {ShadowSettingsPreferenceFragment.class, ShadowUtils.class, ShadowFragment.class})
++@Config(shadows = {ShadowSettingsPreferenceFragment.class, ShadowUtils.class, ShadowFragment.class,
++        ShadowPasswordUtils.class})
+ public class CombinedBiometricProfileSettingsTest {
+ 
+     private TestCombinedBiometricProfileSettings mFragment;
+@@ -118,9 +122,9 @@ public class CombinedBiometricProfileSettingsTest {
+         ShadowUtils.setFingerprintManager(mFingerprintManager);
+         ShadowUtils.setFaceManager(mFaceManager);
+         FakeFeatureFactory.setupForTest();
+-
+-        mActivity = spy(Robolectric.buildActivity(FragmentActivity.class,
++        mActivity = spy(Robolectric.buildActivity(SettingsActivity.class,
+                 new Intent().putExtra(ChooseLockSettingsHelper.EXTRA_KEY_GK_PW_HANDLE, 1L)).get());
++        ShadowPasswordUtils.setCallingAppPackageName(mActivity.getPackageName());
+         mContext = spy(ApplicationProvider.getApplicationContext());
+         mFragment = spy(new TestCombinedBiometricProfileSettings(mContext));
+         doReturn(mActivity).when(mFragment).getActivity();
+@@ -172,6 +176,7 @@ public class CombinedBiometricProfileSettingsTest {
+     @After
+     public void tearDown() {
+         ShadowUtils.reset();
++        ShadowPasswordUtils.reset();
+     }
+ 
+     @Test
+@@ -455,6 +460,36 @@ public class CombinedBiometricProfileSettingsTest {
+         verify(mFragment, never()).launchChooseOrConfirmLock();
+     }
+ 
++    @Test
++    public void testInternalCaller_allowsSensitiveExtras() {
++        Intent intent = new Intent(mActivity.getIntent());
++        intent.putExtra(Intent.EXTRA_USER_ID, 10);
++        intent.putExtra(ChooseLockSettingsHelper.EXTRA_KEY_GK_PW_HANDLE, 12345L);
++        mActivity.setIntent(intent);
++
++        mFragment.onAttach((Context) mActivity);
++        mFragment.onCreate(Bundle.EMPTY);
++
++        assertThat(mFragment.getUserId()).isEqualTo(10);
++        assertThat(mFragment.getGkPwHandle()).isEqualTo(12345L);
++    }
++
++    @Test
++    public void testExternalCaller_ignoresSensitiveExtras() {
++        Intent intent = new Intent(mActivity.getIntent());
++        intent.putExtra(Intent.EXTRA_USER_ID, 10);
++        intent.putExtra(ChooseLockSettingsHelper.EXTRA_KEY_GK_PW_HANDLE, 12345L);
++        intent.putExtra(SettingsActivity.EXTRA_INITIAL_CALLING_PACKAGE, "com.poc.app");
++        mActivity.setIntent(intent);
++
++        mFragment.onAttach((Context) mActivity);
++        mFragment.onCreate(Bundle.EMPTY);
++
++        assertThat(mFragment.getUserId()).isEqualTo(UserHandle.myUserId());
++        assertThat(mFragment.getGkPwHandle()).isEqualTo(0L);
++        verify(mFragment).launchChooseOrConfirmLock();
++    }
++
+     /**
+      * a test fragment that initializes PreferenceScreen for testing.
+      */
 diff --git a/tests/robotests/src/com/android/settings/dashboard/DashboardFragmentTest.java b/tests/robotests/src/com/android/settings/dashboard/DashboardFragmentTest.java
 index bedfc59b0dbddbcaab553f8d7297b3c939d81939..3f469421f5a80bd28925b66d7a8a613eeb0cb1a3 100644
 --- a/tests/robotests/src/com/android/settings/dashboard/DashboardFragmentTest.java
@@ -3157,6 +3851,58 @@ index 4371bae49105da08e791125d0841c356a8671cdc..a7f378c9a453aba71b3e1813613ba588
 -}
 \ No newline at end of file
 +}
+diff --git a/tests/robotests/src/com/android/settings/display/darkmode/DarkModeSchedulePreferenceTest.kt b/tests/robotests/src/com/android/settings/display/darkmode/DarkModeSchedulePreferenceTest.kt
+index 57a5296d1a6ecd79c6388439400db350a3916154..528e7f52e483ad1a96a8fd0ccfc0d793186892fc 100644
+--- a/tests/robotests/src/com/android/settings/display/darkmode/DarkModeSchedulePreferenceTest.kt
++++ b/tests/robotests/src/com/android/settings/display/darkmode/DarkModeSchedulePreferenceTest.kt
+@@ -235,6 +235,24 @@ class DarkModeSchedulePreferenceTest {
+         verify(mockUiModeManager).nightMode = UiModeManager.MODE_NIGHT_AUTO
+     }
+ 
++    @Test
++    fun onPreferenceChange_dropDownValueIsAuto_locationPending_nightModeChangeToAuto() {
++        mockUiModeManager.stub { on { nightMode } doReturn UiModeManager.MODE_NIGHT_CUSTOM }
++        mockLocationManager.stub {
++            on { isLocationEnabled } doReturn true
++            on { lastLocation } doReturn null
++        }
++
++        val accepted =
++            preference.onPreferenceChange(
++                preference.createAndBindWidget<DropDownPreference>(context),
++                context.getString(R.string.dark_ui_auto_mode_auto),
++            )
++
++        assertThat(accepted).isTrue()
++        verify(mockUiModeManager).nightMode = UiModeManager.MODE_NIGHT_AUTO
++    }
++
+     @Test
+     fun onPreferenceChange_dropDownValueIsAuto_isLocationDisabled_nightModeNonChangeToAuto() {
+         mockUiModeManager.stub { on { nightMode } doReturn UiModeManager.MODE_NIGHT_CUSTOM }
+diff --git a/tests/robotests/src/com/android/settings/display/darkmode/DarkModeScheduleStorageTest.kt b/tests/robotests/src/com/android/settings/display/darkmode/DarkModeScheduleStorageTest.kt
+index 160985bf56cd1c5fecd04e832acca7d72bd595ba..a3db609effecdb90e61e83bc1070d2b572a501fa 100644
+--- a/tests/robotests/src/com/android/settings/display/darkmode/DarkModeScheduleStorageTest.kt
++++ b/tests/robotests/src/com/android/settings/display/darkmode/DarkModeScheduleStorageTest.kt
+@@ -171,6 +171,18 @@ class DarkModeScheduleStorageTest {
+         verify(mockUiModeManager).nightMode = UiModeManager.MODE_NIGHT_AUTO
+     }
+ 
++    @Test
++    fun setValue_isAuto_locationPending_nightModeChangeToAuto() {
++        mockLocationManager.stub {
++            on { isLocationEnabled } doReturn true
++            on { lastLocation } doReturn null
++        }
++
++        dataStore.setString(KEY, context.getString(R.string.dark_ui_auto_mode_auto))
++
++        verify(mockUiModeManager).nightMode = UiModeManager.MODE_NIGHT_AUTO
++    }
++
+     @Test
+     fun setValue_isAuto_isLocationDisabled_nightModeNonChangeToAuto() {
+         mockLocationManager.stub {
 diff --git a/tests/robotests/src/com/android/settings/fuelgauge/BatteryHealthDetailPreferenceControllerTest.java b/tests/robotests/src/com/android/settings/fuelgauge/BatteryHealthDetailPreferenceControllerTest.java
 new file mode 100644
 index 0000000000000000000000000000000000000000..3b3a2778d16ee98c3eee04a998846c29958c7147
@@ -3470,6 +4216,104 @@ index 0000000000000000000000000000000000000000..54ea8dcd55e38f66bbebe2892d393326
 +                LocaleListEditor.INTENT_LOCALE_KEY));
 +    }
 +}
+diff --git a/tests/robotests/src/com/android/settings/password/ConfirmDeviceCredentialActivityTest.java b/tests/robotests/src/com/android/settings/password/ConfirmDeviceCredentialActivityTest.java
+new file mode 100644
+index 0000000000000000000000000000000000000000..4ae2002d4c77e12da2bb361339ae4ac422cfe3d2
+--- /dev/null
++++ b/tests/robotests/src/com/android/settings/password/ConfirmDeviceCredentialActivityTest.java
+@@ -0,0 +1,92 @@
++/*
++ * Copyright (C) 2026 The Android Open Source Project
++ *
++ * Licensed under the Apache License, Version 2.0 (the "License");
++ * you may not use this file except in compliance with the License.
++ * You may obtain a copy of the License at
++ *
++ *      http://www.apache.org/licenses/LICENSE-2.0
++ *
++ * Unless required by applicable law or agreed to in writing, software
++ * distributed under the License is distributed on an "AS IS" BASIS,
++ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
++ * See the License for the specific language governing permissions and
++ * limitations under the License.
++ */
++
++package com.android.settings.password;
++
++import static com.google.common.truth.Truth.assertThat;
++
++import android.app.KeyguardManager;
++import android.app.admin.DevicePolicyManager;
++import android.app.admin.ManagedSubscriptionsPolicy;
++import android.content.ComponentName;
++import android.content.Intent;
++import android.os.UserHandle;
++
++import androidx.lifecycle.Lifecycle;
++import androidx.test.core.app.ActivityScenario;
++import androidx.test.ext.junit.runners.AndroidJUnit4;
++
++import com.android.settings.testutils.shadow.ShadowDevicePolicyManager;
++import com.android.settings.testutils.shadow.ShadowLockPatternUtils;
++import com.android.settings.testutils.shadow.ShadowUserManager;
++import com.android.settings.testutils.shadow.ShadowUtils;
++
++import org.junit.Before;
++import org.junit.Test;
++import org.junit.runner.RunWith;
++import org.robolectric.annotation.Config;
++import org.robolectric.shadows.ShadowApplicationPackageManager;
++
++@RunWith(AndroidJUnit4.class)
++@Config(shadows = {
++        ShadowLockPatternUtils.class,
++        ShadowUtils.class,
++        ShadowDevicePolicyManager.class,
++        ShadowUserManager.class,
++        ShadowApplicationPackageManager.class
++})
++public class ConfirmDeviceCredentialActivityTest {
++
++    private static final String ANDROID_SETTINGS_PKG = "com.android.settings";
++    private static final String CONFIRM_REMOTE_DEVICE_CREDENTIAL_ACTIVITY_ALIAS =
++            "com.android.settings.ConfirmRemoteDeviceCredentialActivity";
++
++    @Before
++    public void setUp() {
++        final ShadowDevicePolicyManager shadowDpm = ShadowDevicePolicyManager.getShadow();
++        shadowDpm.setManagedSubscriptionsPolicy(
++                new ManagedSubscriptionsPolicy(
++                        ManagedSubscriptionsPolicy.TYPE_ALL_PERSONAL_SUBSCRIPTIONS));
++
++        ShadowLockPatternUtils.setIsSecure(UserHandle.myUserId(), true);
++        ShadowLockPatternUtils.setKeyguardStoredPasswordQuality(
++                DevicePolicyManager.PASSWORD_QUALITY_SOMETHING);
++    }
++
++    @Test
++    public void onCreate_remoteValidationWithAlias_doesNotFinish() {
++        Intent intent = new Intent(KeyguardManager.ACTION_CONFIRM_REMOTE_DEVICE_CREDENTIAL);
++        intent.setComponent(new ComponentName(ANDROID_SETTINGS_PKG,
++                CONFIRM_REMOTE_DEVICE_CREDENTIAL_ACTIVITY_ALIAS));
++
++        try (ActivityScenario<ConfirmDeviceCredentialActivity> scenario =
++                     ActivityScenario.launch(intent)) {
++            assertThat(scenario.getState()).isNotEqualTo(Lifecycle.State.DESTROYED);
++        }
++    }
++
++    @Test
++    public void onCreate_remoteValidationWithoutAlias_finishes() {
++        Intent intent = new Intent(KeyguardManager.ACTION_CONFIRM_REMOTE_DEVICE_CREDENTIAL);
++        intent.setComponent(new ComponentName(ANDROID_SETTINGS_PKG,
++                ConfirmDeviceCredentialActivity.class.getName()));
++
++        try (ActivityScenario<ConfirmDeviceCredentialActivity> scenario =
++                     ActivityScenario.launch(intent)) {
++            assertThat(scenario.getState()).isEqualTo(Lifecycle.State.DESTROYED);
++        }
++    }
++}
 diff --git a/tests/robotests/src/com/android/settings/system/SystemDashboardFragmentTest.java b/tests/robotests/src/com/android/settings/system/SystemDashboardFragmentTest.java
 index 494b1305b8105f35d17256eda08a27c5d5a3c445..3da8952f9b086728cf5c592e13f3f756ba7b1d52 100644
 --- a/tests/robotests/src/com/android/settings/system/SystemDashboardFragmentTest.java
@@ -3565,6 +4409,127 @@ index 0000000000000000000000000000000000000000..4128ede829ca60d4ff74d07850378259
 +        assertThat(Tb132fuUtils.isTb132fu("other", "other_vendor")).isFalse();
 +    }
 +}
+diff --git a/tests/robotests/src/com/android/settings/users/AppRestrictionsFragmentTest.java b/tests/robotests/src/com/android/settings/users/AppRestrictionsFragmentTest.java
+new file mode 100644
+index 0000000000000000000000000000000000000000..31a7abea6a906910433b25b965bb6c61805bac63
+--- /dev/null
++++ b/tests/robotests/src/com/android/settings/users/AppRestrictionsFragmentTest.java
+@@ -0,0 +1,95 @@
++/*
++ * Copyright (C) 2026 The Android Open Source Project
++ *
++ * Licensed under the Apache License, Version 2.0 (the "License");
++ * you may not use this file except in compliance with the License.
++ * You may obtain a copy of the License at
++ *
++ *      http://www.apache.org/licenses/LICENSE-2.0
++ *
++ * Unless required by applicable law or agreed to in writing, software
++ * distributed under the License is distributed on an "AS IS" BASIS,
++ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
++ * See the License for the specific language governing permissions and
++ * limitations under the License.
++ */
++
++package com.android.settings.users;
++
++import static com.google.common.truth.Truth.assertThat;
++import static org.mockito.ArgumentMatchers.any;
++import static org.mockito.ArgumentMatchers.anyInt;
++import static org.mockito.Mockito.mock;
++import static org.mockito.Mockito.when;
++
++import android.content.ComponentName;
++import android.content.Context;
++import android.content.Intent;
++import android.content.pm.ActivityInfo;
++import android.content.pm.PackageManager;
++import android.content.pm.ResolveInfo;
++import android.net.Uri;
++
++import org.junit.Before;
++import org.junit.Rule;
++import org.junit.Test;
++import org.junit.runner.RunWith;
++import org.mockito.Mock;
++import org.mockito.junit.MockitoJUnit;
++import org.mockito.junit.MockitoRule;
++import org.robolectric.RobolectricTestRunner;
++import org.robolectric.RuntimeEnvironment;
++import org.robolectric.util.ReflectionHelpers;
++
++@RunWith(RobolectricTestRunner.class)
++public class AppRestrictionsFragmentTest {
++
++    @Rule
++    public final MockitoRule mMockitoRule = MockitoJUnit.rule();
++
++    private AppRestrictionsFragment mFragment;
++    private AppRestrictionsFragment.RestrictionsResultReceiver mReceiver;
++
++    @Mock
++    private PackageManager mPackageManager;
++
++    @Before
++    public void setUp() {
++        mFragment = new AppRestrictionsFragment();
++        ReflectionHelpers.setField(mFragment, "mPackageManager", mPackageManager);
++
++        mReceiver = mFragment.new RestrictionsResultReceiver("com.example.app", null, false);
++    }
++
++    @Test
++    public void assertSafeToStartCustomActivity_stripsSensitiveData() {
++        Intent intent = new Intent("com.example.action");
++        intent.setPackage("com.example.app");
++        intent.setFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION
++                | Intent.FLAG_GRANT_WRITE_URI_PERMISSION
++                | Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION
++                | Intent.FLAG_GRANT_PREFIX_URI_PERMISSION);
++        intent.setData(Uri.parse("content://com.android.settings.files/secret"));
++        intent.setClipData(android.content.ClipData.newRawUri("secret",
++                Uri.parse("content://com.android.settings.files/secret")));
++
++        ResolveInfo resolveInfo = new ResolveInfo();
++        resolveInfo.activityInfo = new ActivityInfo();
++        resolveInfo.activityInfo.packageName = "com.example.app";
++        resolveInfo.activityInfo.name = "com.example.app.CustomActivity";
++
++        when(mPackageManager.resolveActivity(any(Intent.class), anyInt())).thenReturn(resolveInfo);
++
++        Intent vettedIntent = ReflectionHelpers.callInstanceMethod(mReceiver,
++                "assertSafeToStartCustomActivity",
++                ReflectionHelpers.ClassParameter.from(Intent.class, intent));
++
++        assertThat(vettedIntent.getFlags() & Intent.FLAG_GRANT_READ_URI_PERMISSION).isEqualTo(0);
++        assertThat(vettedIntent.getFlags() & Intent.FLAG_GRANT_WRITE_URI_PERMISSION).isEqualTo(0);
++        assertThat(vettedIntent.getFlags() & Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION)
++                .isEqualTo(0);
++        assertThat(vettedIntent.getFlags() & Intent.FLAG_GRANT_PREFIX_URI_PERMISSION).isEqualTo(0);
++        assertThat(vettedIntent.getData()).isNull();
++        assertThat(vettedIntent.getClipData()).isNull();
++    }
++}
+diff --git a/tests/robotests/testutils/com/android/settings/testutils/shadow/ShadowLockPatternUtils.java b/tests/robotests/testutils/com/android/settings/testutils/shadow/ShadowLockPatternUtils.java
+index 7b435b9aea8dcc9e9594ed7127dae1c6b6f22ee4..5787b6e61c310b6207e12a7c5c6b4d331e49f4f8 100644
+--- a/tests/robotests/testutils/com/android/settings/testutils/shadow/ShadowLockPatternUtils.java
++++ b/tests/robotests/testutils/com/android/settings/testutils/shadow/ShadowLockPatternUtils.java
+@@ -106,6 +106,15 @@ public class ShadowLockPatternUtils {
+         return sKeyguardStoredPasswordQualityMap.getOrDefault(userHandle, /* defaultValue= */ 1);
+     }
+ 
++    @Implementation
++    protected int getCredentialTypeForUser(int userId) {
++        final boolean isSecure = sUserToIsSecureMap.getOrDefault(userId, false);
++        if (isSecure) {
++            return LockPatternUtils.CREDENTIAL_TYPE_PIN;
++        }
++        return LockPatternUtils.CREDENTIAL_TYPE_NONE;
++    }
++
+     @Implementation
+     protected static boolean isDeviceEncryptionEnabled() {
+         return sDeviceEncryptionEnabled;
 diff --git a/tests/unit/src/com/android/settings/display/ColorModePreferenceFragmentTest.java b/tests/unit/src/com/android/settings/display/ColorModePreferenceFragmentTest.java
 index b3a2770baf8e04d4f7d563731976dded65249396..e2d75b5434d27b071dd08790cc25466e72618c3c 100644
 --- a/tests/unit/src/com/android/settings/display/ColorModePreferenceFragmentTest.java

@@ -1,6 +1,6 @@
 diff --git a/automotive/audiocontrol/1.0/Android.bp b/automotive/audiocontrol/1.0/Android.bp
 new file mode 100644
-index 00000000..628793bf
+index 0000000000000000000000000000000000000000..628793bfbde3185af03816dfb97f62f6eeb91f5b
 --- /dev/null
 +++ b/automotive/audiocontrol/1.0/Android.bp
 @@ -0,0 +1,23 @@
@@ -29,7 +29,7 @@ index 00000000..628793bf
 +}
 diff --git a/automotive/audiocontrol/1.0/IAudioControl.hal b/automotive/audiocontrol/1.0/IAudioControl.hal
 new file mode 100644
-index 00000000..23c64da3
+index 0000000000000000000000000000000000000000..23c64da30de96130bb0b1387470beec0a61ac3bc
 --- /dev/null
 +++ b/automotive/audiocontrol/1.0/IAudioControl.hal
 @@ -0,0 +1,64 @@
@@ -99,7 +99,7 @@ index 00000000..23c64da3
 +};
 diff --git a/automotive/audiocontrol/1.0/types.hal b/automotive/audiocontrol/1.0/types.hal
 new file mode 100644
-index 00000000..04d8d358
+index 0000000000000000000000000000000000000000..04d8d358c40132e0e77266ebcd2bfaf9b9b02854
 --- /dev/null
 +++ b/automotive/audiocontrol/1.0/types.hal
 @@ -0,0 +1,35 @@
@@ -140,7 +140,7 @@ index 00000000..04d8d358
 +};
 diff --git a/automotive/audiocontrol/2.0/Android.bp b/automotive/audiocontrol/2.0/Android.bp
 new file mode 100644
-index 00000000..4d1fdbca
+index 0000000000000000000000000000000000000000..4d1fdbca26f405a3eda7310a9cfbb6ac2f06f00d
 --- /dev/null
 +++ b/automotive/audiocontrol/2.0/Android.bp
 @@ -0,0 +1,27 @@
@@ -173,7 +173,7 @@ index 00000000..4d1fdbca
 +}
 diff --git a/automotive/audiocontrol/2.0/IAudioControl.hal b/automotive/audiocontrol/2.0/IAudioControl.hal
 new file mode 100644
-index 00000000..1073498f
+index 0000000000000000000000000000000000000000..1073498f61ae7c9491ff3eaf8a7220f9e439e7f5
 --- /dev/null
 +++ b/automotive/audiocontrol/2.0/IAudioControl.hal
 @@ -0,0 +1,78 @@
@@ -257,7 +257,7 @@ index 00000000..1073498f
 +};
 diff --git a/automotive/audiocontrol/2.0/ICloseHandle.hal b/automotive/audiocontrol/2.0/ICloseHandle.hal
 new file mode 100644
-index 00000000..537af6d6
+index 0000000000000000000000000000000000000000..537af6d635d02a753f41fd41bafd16869ae2ad12
 --- /dev/null
 +++ b/automotive/audiocontrol/2.0/ICloseHandle.hal
 @@ -0,0 +1,34 @@
@@ -297,7 +297,7 @@ index 00000000..537af6d6
 +};
 diff --git a/automotive/audiocontrol/2.0/IFocusListener.hal b/automotive/audiocontrol/2.0/IFocusListener.hal
 new file mode 100644
-index 00000000..4fd5ef04
+index 0000000000000000000000000000000000000000..4fd5ef0425a6da85f0991a3dc84b924a4d22ef99
 --- /dev/null
 +++ b/automotive/audiocontrol/2.0/IFocusListener.hal
 @@ -0,0 +1,55 @@
@@ -358,7 +358,7 @@ index 00000000..4fd5ef04
 +};
 diff --git a/automotive/audiocontrol/2.0/types.hal b/automotive/audiocontrol/2.0/types.hal
 new file mode 100644
-index 00000000..80d9ee18
+index 0000000000000000000000000000000000000000..80d9ee1867478fedab6a63ebc4a7ee7e329995e6
 --- /dev/null
 +++ b/automotive/audiocontrol/2.0/types.hal
 @@ -0,0 +1,31 @@
@@ -395,7 +395,7 @@ index 00000000..80d9ee18
 +};
 diff --git a/automotive/sv/1.0/Android.bp b/automotive/sv/1.0/Android.bp
 new file mode 100644
-index 00000000..a6b1ba77
+index 0000000000000000000000000000000000000000..a6b1ba77b34616a957669cddfed31bcda7672aae
 --- /dev/null
 +++ b/automotive/sv/1.0/Android.bp
 @@ -0,0 +1,30 @@
@@ -431,7 +431,7 @@ index 00000000..a6b1ba77
 +}
 diff --git a/automotive/sv/1.0/ISurroundView2dSession.hal b/automotive/sv/1.0/ISurroundView2dSession.hal
 new file mode 100644
-index 00000000..fa496746
+index 0000000000000000000000000000000000000000..fa4967465ec1aa1f54dc4e16efb83842486d9913
 --- /dev/null
 +++ b/automotive/sv/1.0/ISurroundView2dSession.hal
 @@ -0,0 +1,84 @@
@@ -521,7 +521,7 @@ index 00000000..fa496746
 +};
 diff --git a/automotive/sv/1.0/ISurroundView3dSession.hal b/automotive/sv/1.0/ISurroundView3dSession.hal
 new file mode 100644
-index 00000000..d2b0c531
+index 0000000000000000000000000000000000000000..d2b0c531060c64283d068a29d8376e956fa9b5fa
 --- /dev/null
 +++ b/automotive/sv/1.0/ISurroundView3dSession.hal
 @@ -0,0 +1,113 @@
@@ -640,7 +640,7 @@ index 00000000..d2b0c531
 +};
 diff --git a/automotive/sv/1.0/ISurroundViewService.hal b/automotive/sv/1.0/ISurroundViewService.hal
 new file mode 100644
-index 00000000..7de0bd13
+index 0000000000000000000000000000000000000000..7de0bd13f8cc15f7b21406fbeb2522d3638ab00d
 --- /dev/null
 +++ b/automotive/sv/1.0/ISurroundViewService.hal
 @@ -0,0 +1,71 @@
@@ -717,7 +717,7 @@ index 00000000..7de0bd13
 +};
 diff --git a/automotive/sv/1.0/ISurroundViewSession.hal b/automotive/sv/1.0/ISurroundViewSession.hal
 new file mode 100644
-index 00000000..62cfac0a
+index 0000000000000000000000000000000000000000..62cfac0ab80802c442a9af0e930da89afdc2f97b
 --- /dev/null
 +++ b/automotive/sv/1.0/ISurroundViewSession.hal
 @@ -0,0 +1,51 @@
@@ -774,7 +774,7 @@ index 00000000..62cfac0a
 +};
 diff --git a/automotive/sv/1.0/ISurroundViewStream.hal b/automotive/sv/1.0/ISurroundViewStream.hal
 new file mode 100644
-index 00000000..22d610f8
+index 0000000000000000000000000000000000000000..22d610f842892396afe5f246b8d1de14bbcaa060
 --- /dev/null
 +++ b/automotive/sv/1.0/ISurroundViewStream.hal
 @@ -0,0 +1,38 @@
@@ -818,7 +818,7 @@ index 00000000..22d610f8
 +};
 diff --git a/automotive/sv/1.0/types.hal b/automotive/sv/1.0/types.hal
 new file mode 100644
-index 00000000..573bf113
+index 0000000000000000000000000000000000000000..573bf11322f34db688f377b02b14e3fafe8cd3df
 --- /dev/null
 +++ b/automotive/sv/1.0/types.hal
 @@ -0,0 +1,351 @@
@@ -1174,7 +1174,7 @@ index 00000000..573bf113
 +    memory overlaysMemory;
 +};
 diff --git a/bluetooth/audio/utils/Android.bp b/bluetooth/audio/utils/Android.bp
-index 7f7d600c..68f217b7 100644
+index 7f7d600c23d42ce1dc6bd52c0edfc8482801c16f..68f217b77efecc7ff8aab356c10c6becb877618c 100644
 --- a/bluetooth/audio/utils/Android.bp
 +++ b/bluetooth/audio/utils/Android.bp
 @@ -10,7 +10,7 @@ package {
@@ -1186,8 +1186,112 @@ index 7f7d600c..68f217b7 100644
      srcs: [
          "session/BluetoothAudioSession.cpp",
          "session/BluetoothAudioSession_2_1.cpp",
+diff --git a/cas/1.0/default/DescramblerImpl.cpp b/cas/1.0/default/DescramblerImpl.cpp
+index 6d7c304fc0d327cc3852c31bd67e9a5f726e8909..28dc47b86f46fd7bc59ea1417cbecd9c936206ac 100644
+--- a/cas/1.0/default/DescramblerImpl.cpp
++++ b/cas/1.0/default/DescramblerImpl.cpp
+@@ -97,6 +97,15 @@ Return<void> DescramblerImpl::descramble(
+         descramble_cb _hidl_cb) {
+     ALOGV("%s", __FUNCTION__);
+ 
++    if (srcOffset > INT32_MAX || dstOffset > INT32_MAX || srcBuffer.offset > INT32_MAX) {
++        ALOGE("Invalid offsets: srcOffset %" PRIu64 ", dstOffset %" PRIu64
++              ", srcBuffer.offset %" PRIu64,
++              srcOffset, dstOffset, srcBuffer.offset);
++        android_errorWriteLog(0x534e4554, "517593332");
++        _hidl_cb(toStatus(BAD_VALUE), 0, NULL);
++        return Void();
++    }
++
+     // hidl_memory's size is stored in uint64_t, but mapMemory's mmap will map
+     // size in size_t. If size is over SIZE_MAX, mapMemory mapMemory could succeed
+     // but the mapped memory's actual size will be smaller than the reported size.
+diff --git a/cas/1.1/default/DescramblerImpl.cpp b/cas/1.1/default/DescramblerImpl.cpp
+index 237d56be1626ae79da314d5d0718681230ab49d4..23dad04ae5d55ac87bf8f94c86c6458041966db7 100644
+--- a/cas/1.1/default/DescramblerImpl.cpp
++++ b/cas/1.1/default/DescramblerImpl.cpp
+@@ -89,6 +89,15 @@ Return<void> DescramblerImpl::descramble(ScramblingControl scramblingControl,
+                                          descramble_cb _hidl_cb) {
+     ALOGV("%s", __FUNCTION__);
+ 
++    if (srcOffset > INT32_MAX || dstOffset > INT32_MAX || srcBuffer.offset > INT32_MAX) {
++        ALOGE("Invalid offsets: srcOffset %" PRIu64 ", dstOffset %" PRIu64
++              ", srcBuffer.offset %" PRIu64,
++              srcOffset, dstOffset, srcBuffer.offset);
++        android_errorWriteLog(0x534e4554, "517593332");
++        _hidl_cb(toStatus(BAD_VALUE), 0, NULL);
++        return Void();
++    }
++
+     // hidl_memory's size is stored in uint64_t, but mapMemory's mmap will map
+     // size in size_t. If size is over SIZE_MAX, mapMemory mapMemory could succeed
+     // but the mapped memory's actual size will be smaller than the reported size.
+diff --git a/cas/1.2/default/DescramblerImpl.cpp b/cas/1.2/default/DescramblerImpl.cpp
+index 237d56be1626ae79da314d5d0718681230ab49d4..23dad04ae5d55ac87bf8f94c86c6458041966db7 100644
+--- a/cas/1.2/default/DescramblerImpl.cpp
++++ b/cas/1.2/default/DescramblerImpl.cpp
+@@ -89,6 +89,15 @@ Return<void> DescramblerImpl::descramble(ScramblingControl scramblingControl,
+                                          descramble_cb _hidl_cb) {
+     ALOGV("%s", __FUNCTION__);
+ 
++    if (srcOffset > INT32_MAX || dstOffset > INT32_MAX || srcBuffer.offset > INT32_MAX) {
++        ALOGE("Invalid offsets: srcOffset %" PRIu64 ", dstOffset %" PRIu64
++              ", srcBuffer.offset %" PRIu64,
++              srcOffset, dstOffset, srcBuffer.offset);
++        android_errorWriteLog(0x534e4554, "517593332");
++        _hidl_cb(toStatus(BAD_VALUE), 0, NULL);
++        return Void();
++    }
++
+     // hidl_memory's size is stored in uint64_t, but mapMemory's mmap will map
+     // size in size_t. If size is over SIZE_MAX, mapMemory mapMemory could succeed
+     // but the mapped memory's actual size will be smaller than the reported size.
+diff --git a/cas/aidl/default/DescramblerImpl.cpp b/cas/aidl/default/DescramblerImpl.cpp
+index f9c2a65e9fb2c37dcbfc88538c5c6981f759073f..732450f035695b376b3d637e1b890d4532ace657 100644
+--- a/cas/aidl/default/DescramblerImpl.cpp
++++ b/cas/aidl/default/DescramblerImpl.cpp
+@@ -17,6 +17,7 @@
+ #define LOG_TAG "android.hardware.cas-DescramblerImpl"
+ 
+ #include <aidlcommonsupport/NativeHandle.h>
++#include <android-base/scopeguard.h>
+ #include <inttypes.h>
+ #include <media/cas/DescramblerAPI.h>
+ #include <media/hardware/CryptoAPI.h>
+@@ -87,6 +88,15 @@ ScopedAStatus DescramblerImpl::descramble(ScramblingControl scramblingControl,
+                                           int32_t* _aidl_return) {
+     ALOGV("%s", __FUNCTION__);
+ 
++    if (srcOffset < 0 || srcOffset > INT32_MAX || dstOffset < 0 || dstOffset > INT32_MAX ||
++        srcBuffer.offset < 0 || srcBuffer.offset > INT32_MAX) {
++        ALOGE("Invalid offsets: srcOffset %" PRId64 ", dstOffset %" PRId64
++              ", srcBuffer.offset %" PRId64,
++              srcOffset, dstOffset, (int64_t)srcBuffer.offset);
++        android_errorWriteLog(0x534e4554, "517593332");
++        return toStatus(BAD_VALUE);
++    }
++
+     // heapbase's size is stored in int64_t, but mapMemory's mmap will map size in
+     // size_t. If size is over SIZE_MAX, mapMemory mapMemory could succeed but the
+     // mapped memory's actual size will be smaller than the reported size.
+@@ -101,10 +111,14 @@ ScopedAStatus DescramblerImpl::descramble(ScramblingControl scramblingControl,
+ 
+     // Validate if the offset and size in the SharedBuffer is consistent with the
+     // mapped heapbase, since the offset and size is controlled by client.
+-    if (srcPtr == NULL) {
++    if (srcPtr == MAP_FAILED) {
+         ALOGE("Failed to map src buffer.");
+         return toStatus(BAD_VALUE);
+     }
++
++    auto sg = ::android::base::make_scope_guard(
++            [srcPtr, size = srcBuffer.heapBase.size]() { munmap(srcPtr, size); });
++
+     if (!validateRangeForSize(srcBuffer.offset, srcBuffer.size, srcBuffer.heapBase.size)) {
+         ALOGE("Invalid src buffer range: offset %" PRIu64 ", size %" PRIu64
+               ", srcMem"
 diff --git a/compatibility_matrices/Android.bp b/compatibility_matrices/Android.bp
-index e34fdcac..2ba0d944 100644
+index e34fdcac3580aa9ce84873bba297efb240d36a87..2ba0d94458a4306fe2481af328fc8a45f04f8128 100644
 --- a/compatibility_matrices/Android.bp
 +++ b/compatibility_matrices/Android.bp
 @@ -43,6 +43,7 @@ SYSTEM_MATRIX_DEPS_A18 = [
@@ -1222,7 +1326,7 @@ index e34fdcac..2ba0d944 100644
      stem: "compatibility_matrix.7.xml",
 diff --git a/compatibility_matrices/compatibility_matrix.5.xml b/compatibility_matrices/compatibility_matrix.5.xml
 new file mode 100644
-index 00000000..0fb21a74
+index 0000000000000000000000000000000000000000..0fb21a7443f3471bec1fecf0358db16a75e4c63d
 --- /dev/null
 +++ b/compatibility_matrices/compatibility_matrix.5.xml
 @@ -0,0 +1,561 @@
@@ -1789,7 +1893,7 @@ index 00000000..0fb21a74
 +</compatibility-matrix>
 diff --git a/dumpstate/1.0/Android.bp b/dumpstate/1.0/Android.bp
 new file mode 100644
-index 00000000..4e37ce9a
+index 0000000000000000000000000000000000000000..4e37ce9a0d1778e5e15caeacbf1fedd7c7b87c8f
 --- /dev/null
 +++ b/dumpstate/1.0/Android.bp
 @@ -0,0 +1,22 @@
@@ -1817,7 +1921,7 @@ index 00000000..4e37ce9a
 +}
 diff --git a/dumpstate/1.0/IDumpstateDevice.hal b/dumpstate/1.0/IDumpstateDevice.hal
 new file mode 100644
-index 00000000..12a0db40
+index 0000000000000000000000000000000000000000..12a0db40b6728bd73454ffbdceaff1b9022c8306
 --- /dev/null
 +++ b/dumpstate/1.0/IDumpstateDevice.hal
 @@ -0,0 +1,31 @@
@@ -1854,7 +1958,7 @@ index 00000000..12a0db40
 +};
 diff --git a/dumpstate/1.1/Android.bp b/dumpstate/1.1/Android.bp
 new file mode 100644
-index 00000000..b87ca91d
+index 0000000000000000000000000000000000000000..b87ca91d8392eaa68a95027085279a8328534f75
 --- /dev/null
 +++ b/dumpstate/1.1/Android.bp
 @@ -0,0 +1,24 @@
@@ -1884,7 +1988,7 @@ index 00000000..b87ca91d
 +}
 diff --git a/dumpstate/1.1/IDumpstateDevice.hal b/dumpstate/1.1/IDumpstateDevice.hal
 new file mode 100644
-index 00000000..183404dd
+index 0000000000000000000000000000000000000000..183404dd68cd09965cb6c6790184d6718b39c831
 --- /dev/null
 +++ b/dumpstate/1.1/IDumpstateDevice.hal
 @@ -0,0 +1,73 @@
@@ -1963,7 +2067,7 @@ index 00000000..183404dd
 +};
 diff --git a/dumpstate/1.1/types.hal b/dumpstate/1.1/types.hal
 new file mode 100644
-index 00000000..c522f7cb
+index 0000000000000000000000000000000000000000..c522f7cb8b6b1abd6f6945016fa821cce46f5fd9
 --- /dev/null
 +++ b/dumpstate/1.1/types.hal
 @@ -0,0 +1,86 @@
@@ -2055,7 +2159,7 @@ index 00000000..c522f7cb
 +};
 diff --git a/health/storage/1.0/Android.bp b/health/storage/1.0/Android.bp
 new file mode 100644
-index 00000000..70b2bdce
+index 0000000000000000000000000000000000000000..70b2bdce134556318f1590fc60e4e4fdcbad3a36
 --- /dev/null
 +++ b/health/storage/1.0/Android.bp
 @@ -0,0 +1,24 @@
@@ -2085,7 +2189,7 @@ index 00000000..70b2bdce
 +}
 diff --git a/health/storage/1.0/IGarbageCollectCallback.hal b/health/storage/1.0/IGarbageCollectCallback.hal
 new file mode 100644
-index 00000000..2c24ead1
+index 0000000000000000000000000000000000000000..2c24ead14cd4fe946a238be9174a05c193eeb20c
 --- /dev/null
 +++ b/health/storage/1.0/IGarbageCollectCallback.hal
 @@ -0,0 +1,30 @@
@@ -2121,7 +2225,7 @@ index 00000000..2c24ead1
 +};
 diff --git a/health/storage/1.0/IStorage.hal b/health/storage/1.0/IStorage.hal
 new file mode 100644
-index 00000000..980cf45d
+index 0000000000000000000000000000000000000000..980cf45de77db89dcc1f88d01dd6df5421ab4436
 --- /dev/null
 +++ b/health/storage/1.0/IStorage.hal
 @@ -0,0 +1,49 @@
@@ -2176,7 +2280,7 @@ index 00000000..980cf45d
 +};
 diff --git a/health/storage/1.0/types.hal b/health/storage/1.0/types.hal
 new file mode 100644
-index 00000000..2da0871e
+index 0000000000000000000000000000000000000000..2da0871e3467ce5960e945b010881bfa2bb45a6e
 --- /dev/null
 +++ b/health/storage/1.0/types.hal
 @@ -0,0 +1,35 @@
@@ -2217,7 +2321,7 @@ index 00000000..2da0871e
 +};
 diff --git a/input/classifier/1.0/Android.bp b/input/classifier/1.0/Android.bp
 new file mode 100644
-index 00000000..37e522d4
+index 0000000000000000000000000000000000000000..37e522d4f565ff5ac90beba9aaf67a7f8c901c58
 --- /dev/null
 +++ b/input/classifier/1.0/Android.bp
 @@ -0,0 +1,23 @@
@@ -2246,7 +2350,7 @@ index 00000000..37e522d4
 +}
 diff --git a/input/classifier/1.0/IInputClassifier.hal b/input/classifier/1.0/IInputClassifier.hal
 new file mode 100644
-index 00000000..7397fea1
+index 0000000000000000000000000000000000000000..7397fea127b20aaf05823d42b7b76c12271a3e9a
 --- /dev/null
 +++ b/input/classifier/1.0/IInputClassifier.hal
 @@ -0,0 +1,41 @@
@@ -2293,7 +2397,7 @@ index 00000000..7397fea1
 +};
 diff --git a/input/common/1.0/Android.bp b/input/common/1.0/Android.bp
 new file mode 100644
-index 00000000..ed0ab987
+index 0000000000000000000000000000000000000000..ed0ab9875bfc2e1c5f41deef9ea166714a7b70eb
 --- /dev/null
 +++ b/input/common/1.0/Android.bp
 @@ -0,0 +1,19 @@
@@ -2318,7 +2422,7 @@ index 00000000..ed0ab987
 +}
 diff --git a/input/common/1.0/types.hal b/input/common/1.0/types.hal
 new file mode 100644
-index 00000000..9ad368b3
+index 0000000000000000000000000000000000000000..9ad368b3b65e64e78ebe4a1895e2478ac362fe9c
 --- /dev/null
 +++ b/input/common/1.0/types.hal
 @@ -0,0 +1,846 @@
@@ -3170,7 +3274,7 @@ index 00000000..9ad368b3
 +};
 diff --git a/ir/1.0/Android.bp b/ir/1.0/Android.bp
 new file mode 100644
-index 00000000..7ed74290
+index 0000000000000000000000000000000000000000..7ed742903c47a3d89783632305cd8bf1ef396d69
 --- /dev/null
 +++ b/ir/1.0/Android.bp
 @@ -0,0 +1,23 @@
@@ -3199,7 +3303,7 @@ index 00000000..7ed74290
 +}
 diff --git a/ir/1.0/IConsumerIr.hal b/ir/1.0/IConsumerIr.hal
 new file mode 100644
-index 00000000..0881dfb9
+index 0000000000000000000000000000000000000000..0881dfb988d1e78e02494fec1c971a3f71c02385
 --- /dev/null
 +++ b/ir/1.0/IConsumerIr.hal
 @@ -0,0 +1,40 @@
@@ -3245,7 +3349,7 @@ index 00000000..0881dfb9
 +};
 diff --git a/ir/1.0/types.hal b/ir/1.0/types.hal
 new file mode 100644
-index 00000000..9c65de6a
+index 0000000000000000000000000000000000000000..9c65de6a07a20b8560d7194c9ddfa09aadf6f0ab
 --- /dev/null
 +++ b/ir/1.0/types.hal
 @@ -0,0 +1,24 @@
@@ -3275,7 +3379,7 @@ index 00000000..9c65de6a
 +};
 diff --git a/memtrack/1.0/Android.bp b/memtrack/1.0/Android.bp
 new file mode 100644
-index 00000000..1aeec594
+index 0000000000000000000000000000000000000000..1aeec594ec384ca590f0af8465856cec367eda5f
 --- /dev/null
 +++ b/memtrack/1.0/Android.bp
 @@ -0,0 +1,23 @@
@@ -3304,7 +3408,7 @@ index 00000000..1aeec594
 +}
 diff --git a/memtrack/1.0/IMemtrack.hal b/memtrack/1.0/IMemtrack.hal
 new file mode 100644
-index 00000000..a329032c
+index 0000000000000000000000000000000000000000..a329032cbb519d21389e42a4847c0348a3f22147
 --- /dev/null
 +++ b/memtrack/1.0/IMemtrack.hal
 @@ -0,0 +1,68 @@
@@ -3378,7 +3482,7 @@ index 00000000..a329032c
 +};
 diff --git a/memtrack/1.0/types.hal b/memtrack/1.0/types.hal
 new file mode 100644
-index 00000000..189312a5
+index 0000000000000000000000000000000000000000..189312a53a5ebd4b0c1ed628bb771b477b754f03
 --- /dev/null
 +++ b/memtrack/1.0/types.hal
 @@ -0,0 +1,87 @@
@@ -3469,9 +3573,55 @@ index 00000000..189312a5
 +     */
 +    uint32_t flags;
 +};
+diff --git a/neuralnetworks/aidl/vts/functional/ValidateModel.cpp b/neuralnetworks/aidl/vts/functional/ValidateModel.cpp
+index d7baf199a5df3bdf06e4ba43130ac53b60b696aa..32218482c8f4323c4690b9da6f10e19fb2b29973 100644
+--- a/neuralnetworks/aidl/vts/functional/ValidateModel.cpp
++++ b/neuralnetworks/aidl/vts/functional/ValidateModel.cpp
+@@ -1016,6 +1016,32 @@ static void mutateOperationOutputOperandIndexTest(const std::shared_ptr<IDevice>
+     }
+ }
+ 
++///////////////////////// VALIDATE MODEL INPUT/OUTPUT OPERAND INDEXES /////////////////////////
++
++static void mutateModelInputOperandIndexTest(const std::shared_ptr<IDevice>& device,
++                                             const Model& model) {
++    const int32_t invalidOperand = model.main.operands.size();
++    for (size_t input = 0; input < model.main.inputIndexes.size(); ++input) {
++        const std::string message = "mutateModelInputOperandIndexTest: input " + std::to_string(input);
++        validate(device, message, model,
++                 [input, invalidOperand](Model* model, ExecutionPreference*, Priority*) {
++                     model->main.inputIndexes[input] = invalidOperand;
++                 });
++    }
++}
++
++static void mutateModelOutputOperandIndexTest(const std::shared_ptr<IDevice>& device,
++                                              const Model& model) {
++    const int32_t invalidOperand = model.main.operands.size();
++    for (size_t output = 0; output < model.main.outputIndexes.size(); ++output) {
++        const std::string message = "mutateModelOutputOperandIndexTest: output " + std::to_string(output);
++        validate(device, message, model,
++                 [output, invalidOperand](Model* model, ExecutionPreference*, Priority*) {
++                     model->main.outputIndexes[output] = invalidOperand;
++                 });
++    }
++}
++
+ ///////////////////////// VALIDATE MODEL OPERANDS WRITTEN ///////////////////////////////////////
+ 
+ static void mutateOperationRemoveWriteTest(const std::shared_ptr<IDevice>& device,
+@@ -1359,6 +1385,8 @@ void validateModel(const std::shared_ptr<IDevice>& device, const Model& model) {
+     mutateOperandLifeTimeTest(device, model);
+     mutateOperandInputOutputTest(device, model);
+     mutateOperandAddWriterTest(device, model);
++    mutateModelInputOperandIndexTest(device, model);
++    mutateModelOutputOperandIndexTest(device, model);
+     mutateOperationOperandTypeTest(device, model);
+     mutateOperationTypeTest(device, model);
+     mutateOperationInputOperandIndexTest(device, model);
 diff --git a/vr/1.0/Android.bp b/vr/1.0/Android.bp
 new file mode 100644
-index 00000000..27d2ea82
+index 0000000000000000000000000000000000000000..27d2ea82875e9919f26df1d37ac7172e1e9b6a33
 --- /dev/null
 +++ b/vr/1.0/Android.bp
 @@ -0,0 +1,22 @@
@@ -3499,7 +3649,7 @@ index 00000000..27d2ea82
 +}
 diff --git a/vr/1.0/IVr.hal b/vr/1.0/IVr.hal
 new file mode 100644
-index 00000000..1f996e9e
+index 0000000000000000000000000000000000000000..1f996e9e675984760ac0f3d1ae11145fb15697a5
 --- /dev/null
 +++ b/vr/1.0/IVr.hal
 @@ -0,0 +1,41 @@

@@ -1,0 +1,131 @@
+diff --git a/framework/java/com/android/internal/telephony/PhoneNumberManagerService.java b/framework/java/com/android/internal/telephony/PhoneNumberManagerService.java
+index e9fb866cfa0baddc469e0d43ce1526e1bc62a50e..29f91b7474b53bc5da098a9f9558a83c85b0742e 100644
+--- a/framework/java/com/android/internal/telephony/PhoneNumberManagerService.java
++++ b/framework/java/com/android/internal/telephony/PhoneNumberManagerService.java
+@@ -125,7 +125,7 @@ public final class PhoneNumberManagerService extends IPhoneNumber.Stub {
+ 
+         for (Uri uri : associatedUris) {
+             if (uri != null && uri.isOpaque()) {
+-                String phoneNumberCandidate = uri.getSchemeSpecificPart().split("@")[0];
++                String phoneNumberCandidate = uri.getSchemeSpecificPart().split("@", 2)[0];
+                 try {
+                     // Converts countryIso to uppercase as required by libphonenumber.
+                     PhoneNumber phoneNumber = util.parse(phoneNumberCandidate,
+diff --git a/framework/java/com/android/internal/telephony/Ts43PhoneNumberController.java b/framework/java/com/android/internal/telephony/Ts43PhoneNumberController.java
+index a2bdb24df82014befabe53a11d5bda19a24ee938..85c39557cf13b63da862a7b12fd387fa75115086 100644
+--- a/framework/java/com/android/internal/telephony/Ts43PhoneNumberController.java
++++ b/framework/java/com/android/internal/telephony/Ts43PhoneNumberController.java
+@@ -233,6 +233,10 @@ public class Ts43PhoneNumberController extends Handler {
+         } catch (ServiceEntitlementException e) {
+             Rlogger.e(TAG, "TS.43 fetch failed for subId " + subId + ": " + e);
+             handleFetchFailure(subId, e);
++        } catch (Throwable t) {
++            Rlogger.e(TAG, "TS.43 fetch failed with unexpected error for subId "
++                    + subId + ": " + t);
++            queryCompleted(subId);
+         }
+     }
+ 
+diff --git a/framework/java/com/android/internal/telephony/Ts43PhoneNumberRetriever.java b/framework/java/com/android/internal/telephony/Ts43PhoneNumberRetriever.java
+index e7ab87e147ed9413e73138b11e3028fa75d63864..b0dbea837fa273ae1e43be329e4b8ad840d2d25b 100644
+--- a/framework/java/com/android/internal/telephony/Ts43PhoneNumberRetriever.java
++++ b/framework/java/com/android/internal/telephony/Ts43PhoneNumberRetriever.java
+@@ -167,7 +167,7 @@ public class Ts43PhoneNumberRetriever {
+         } catch (ServiceEntitlementException e) {
+             Rlogger.w(TAG, "Propagating ServiceEntitlementException." + e.getErrorCode());
+             throw e;
+-        } catch (Exception e) {
++        } catch (Throwable e) {
+             Rlogger.e(TAG, "An unexpected exception occurred during phone number retrieval." + e);
+             return null;
+         }
+diff --git a/tests/unit/src/com/android/telephony/module/tests/PhoneNumberManagerTest.java b/tests/unit/src/com/android/telephony/module/tests/PhoneNumberManagerTest.java
+index c65167ec733d01954eb61eda76849b3235fe27b7..dc064d2fe80ca643cc19e2529e589fbe32c38988 100644
+--- a/tests/unit/src/com/android/telephony/module/tests/PhoneNumberManagerTest.java
++++ b/tests/unit/src/com/android/telephony/module/tests/PhoneNumberManagerTest.java
+@@ -514,4 +514,16 @@ public class PhoneNumberManagerTest {
+         // TODO(b/434607712) - Update with new value to catch null or non opaque uri
+         assertEquals(ParsedPhoneNumber.ERROR_TYPE_NONE, result.getErrorCode());
+     }
++
++    @Test
++    @RequiresFlagsEnabled(Flags.FLAG_PHONE_NUMBER_PARSING_API)
++    public void testParsingWithMalformedUriDoesNotThrow() {
++        ParsedPhoneNumber result =
++                mPhoneNumberManager.parsePhoneNumber(
++                    Collections.singletonList(Uri.parse("sip:@")),
++                    "US");
++
++        assertEquals(false, result.isValidPhoneNumber());
++        assertThrows(IllegalStateException.class, result::getParsedPhoneNumber);
++    }
+ }
+diff --git a/tests/unit/src/com/android/telephony/module/tests/Ts43PhoneNumberControllerTest.java b/tests/unit/src/com/android/telephony/module/tests/Ts43PhoneNumberControllerTest.java
+index 185097a9638f266c1e4dcf220eb82055f66934e9..1a808104c5501d0cd30f556104939188ac5ac78f 100644
+--- a/tests/unit/src/com/android/telephony/module/tests/Ts43PhoneNumberControllerTest.java
++++ b/tests/unit/src/com/android/telephony/module/tests/Ts43PhoneNumberControllerTest.java
+@@ -298,4 +298,29 @@ public class Ts43PhoneNumberControllerTest {
+         verify(mTs43PhoneNumberRetriever, times(2)).fetchPhoneNumber(SUB_ID);
+         verifySetTs43PhoneNumberIsCalled(SUB_ID, FAKE_E164_PHONE_NUMBER);
+     }
++
++    @Test
++    public void testFetch_unexpectedError_releasesLock() throws ServiceEntitlementException {
++        givenTs43Enabled(true);
++        simulateNetworkState(true);
++        when(mTs43PhoneNumberRetriever.fetchPhoneNumber(SUB_ID))
++                .thenThrow(new StackOverflowError("Fake StackOverflowError"))
++                .thenReturn(FAKE_RAW_PHONE_NUMBER);
++
++        // Trigger first fetch (which throws Throwable)
++        mCarrierConfigChangeListener.onCarrierConfigChanged(0, SUB_ID, 0, 0);
++        mTestLooper.dispatchAll();
++
++        // Verify first fetch was called
++        verify(mTs43PhoneNumberRetriever, times(1)).fetchPhoneNumber(SUB_ID);
++
++        // Trigger second fetch (should NOT be skipped since queryCompleted should
++        // have cleared the state)
++        mCarrierConfigChangeListener.onCarrierConfigChanged(0, SUB_ID, 0, 0);
++        mTestLooper.dispatchAll();
++
++        // Verify second fetch was called (total 2 times)
++        verify(mTs43PhoneNumberRetriever, times(2)).fetchPhoneNumber(SUB_ID);
++        verifySetTs43PhoneNumberIsCalled(SUB_ID, FAKE_E164_PHONE_NUMBER);
++    }
+ }
+diff --git a/tests/unit/src/com/android/telephony/module/tests/Ts43PhoneNumberRetrieverTest.java b/tests/unit/src/com/android/telephony/module/tests/Ts43PhoneNumberRetrieverTest.java
+index be68bab01c623e21cef959fa0469cd6da7769496..3e594db1511a44fd2795018eaa40d3f564646473 100644
+--- a/tests/unit/src/com/android/telephony/module/tests/Ts43PhoneNumberRetrieverTest.java
++++ b/tests/unit/src/com/android/telephony/module/tests/Ts43PhoneNumberRetrieverTest.java
+@@ -208,4 +208,30 @@ public class Ts43PhoneNumberRetrieverTest {
+         // Then: The exception should be caught internally, and the method should return null.
+         assertNull(phoneNumber);
+     }
++
++    @Test
++    public void testFetchPhoneNumber_Failure_ThrowsThrowable() throws Exception {
++        // Given: The server URL is available.
++        mCarrierConfig.putString(CarrierConfigManager.ImsServiceEntitlement
++                .KEY_ENTITLEMENT_SERVER_URL_STRING, FAKE_SERVER_URL);
++
++        // Given: The authentication step succeeds.
++        Ts43Authentication.Ts43AuthToken mockAuthToken =
++                mock(Ts43Authentication.Ts43AuthToken.class);
++        when(mockAuthToken.token()).thenReturn(FAKE_TOKEN);
++        when(mMockTs43Auth.getAuthToken(anyInt(), any(), any(),
++                any(), anyString())).thenReturn(mockAuthToken);
++
++        // Given: The final phone number retrieval step throws a Throwable (e.g.,
++        // StackOverflowError).
++        when(mMockTs43Operation.getPhoneNumber(any(GetPhoneNumberRequest.class)))
++                .thenThrow(new StackOverflowError("Fake StackOverflowError"));
++
++        // When: Call the target method.
++        String phoneNumber = mRetriever.fetchPhoneNumber(FAKE_SUB_ID);
++
++        // Then: The Throwable should be caught internally, and the method should
++        // return null.
++        assertNull(phoneNumber);
++    }
+ }

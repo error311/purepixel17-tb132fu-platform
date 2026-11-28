@@ -1,0 +1,259 @@
+diff --git a/AndroidManifest.xml b/AndroidManifest.xml
+index 1696e0a95364fc0b76736d10b5f310e4c6afa5b2..98ed458969f31b10d406a33963be17d44ec02bce 100644
+--- a/AndroidManifest.xml
++++ b/AndroidManifest.xml
+@@ -48,5 +48,6 @@
+     <uses-permission android:name="android.permission.QUERY_ALL_PACKAGES" />
+     <uses-permission android:name="android.permission.MANAGE_CONTACTS_PICKER_SESSION" />
+     <uses-permission android:name="android.permission.INTERACT_ACROSS_USERS_FULL" />
+-
++    <uses-permission android:name="android.permission.HIDE_OVERLAY_WINDOWS" />
++    <uses-permission android:name="android.permission.START_ACTIVITY_AS_CALLER" />
+ </manifest>
+\ No newline at end of file
+diff --git a/src/com/android/contactspicker/ContactsPickerActivity.kt b/src/com/android/contactspicker/ContactsPickerActivity.kt
+index b72467de7257af78775a2cbe764ff75aae3268eb..31311f26fdabd09e99ccd93fda2ca66a85d86817 100644
+--- a/src/com/android/contactspicker/ContactsPickerActivity.kt
++++ b/src/com/android/contactspicker/ContactsPickerActivity.kt
+@@ -62,6 +62,8 @@ class ContactsPickerActivity : Hilt_ContactsPickerActivity() {
+         Trace.beginSection("$TAG#coldStart")
+         super.onCreate(savedInstanceState)
+ 
++        window.setHideOverlayWindows(true)
++
+         if (savedInstanceState != null) {
+             setupComposeUi()
+             return
+@@ -167,7 +169,20 @@ class ContactsPickerActivity : Hilt_ContactsPickerActivity() {
+                     this.component = component
+                     addFlags(Intent.FLAG_ACTIVITY_FORWARD_RESULT)
+                 }
+-            startActivity(preferredActivityIntent)
++            try {
++                startActivityAsCaller(preferredActivityIntent, null, false, userId)
++            } catch (se: SecurityException) {
++                Log.e(
++                    TAG,
++                    "SecurityException: Original caller lacks permission to forward intent targets",
++                    se,
++                )
++                setResult(RESULT_CANCELED)
++            } catch (anfe: ActivityNotFoundException) {
++                Log.e(TAG, "ActivityNotFoundException: Preferred activity not found", anfe)
++                // user might have uninstalled the preferred app, send intent to chooser
++                return false
++            }
+             finish()
+             return true
+         }
+@@ -249,7 +264,14 @@ class ContactsPickerActivity : Hilt_ContactsPickerActivity() {
+                 }
+ 
+         try {
+-            startActivity(chooserIntent)
++            startActivityAsCaller(chooserIntent, null, false, userId)
++        } catch (e: SecurityException) {
++            Log.e(
++                TAG,
++                "SecurityException: Original caller lacks permission to forward intent targets",
++                e,
++            )
++            setResult(RESULT_CANCELED)
+         } catch (e: ActivityNotFoundException) {
+             Log.e(TAG, "No Activity found to handle the intent: $targetIntent", e)
+             Toast.makeText(
+diff --git a/tests/componenttests/src/com/android/contactspicker/ContactsPickerActivityTest.kt b/tests/componenttests/src/com/android/contactspicker/ContactsPickerActivityTest.kt
+index f5fafb113f83678986cc9be0100ea6de28410be3..744d8cae15ec93710c2c8c1a11a8c5f20acf050d 100644
+--- a/tests/componenttests/src/com/android/contactspicker/ContactsPickerActivityTest.kt
++++ b/tests/componenttests/src/com/android/contactspicker/ContactsPickerActivityTest.kt
+@@ -33,6 +33,7 @@ import android.platform.test.annotations.RequiresFlagsEnabled
+ import android.platform.test.flag.junit.CheckFlagsRule
+ import android.platform.test.flag.junit.DeviceFlagsValueProvider
+ import android.provider.ContactsContract
++import android.view.WindowManager
+ import androidx.compose.ui.test.assertIsDisplayed
+ import androidx.compose.ui.test.junit4.v2.createEmptyComposeRule
+ import androidx.compose.ui.test.onNodeWithContentDescription
+@@ -44,10 +45,8 @@ import androidx.compose.ui.test.swipeDown
+ import androidx.lifecycle.Lifecycle
+ import androidx.test.core.app.ActivityScenario
+ import androidx.test.core.app.ApplicationProvider
+-import androidx.test.espresso.intent.Intents
+-import androidx.test.espresso.intent.matcher.IntentMatchers.hasAction
+-import androidx.test.espresso.intent.matcher.IntentMatchers.hasComponent
+ import androidx.test.ext.junit.runners.AndroidJUnit4
++import androidx.test.platform.app.InstrumentationRegistry
+ import com.android.contactspicker.Flags.FLAG_ENABLE_ACTION_PICK_TAKEOVER_IN_DROIDFOOD
+ import com.android.contactspicker.data.model.PickerUserState
+ import com.android.contactspicker.data.model.contactsSelectionOf
+@@ -71,7 +70,6 @@ import kotlinx.coroutines.flow.MutableSharedFlow
+ import kotlinx.coroutines.flow.MutableStateFlow
+ import kotlinx.coroutines.flow.emptyFlow
+ import kotlinx.coroutines.test.runTest
+-import org.junit.After
+ import org.junit.Assert.assertThrows
+ import org.junit.Before
+ import org.junit.Rule
+@@ -117,7 +115,6 @@ class ContactsPickerActivityTest {
+ 
+     @Before
+     fun setUp() {
+-        Intents.init()
+         hiltRule.inject()
+ 
+         testPackageName = context.packageName
+@@ -173,9 +170,18 @@ class ContactsPickerActivityTest {
+         whenever(mockViewModel.pickerResultEvents).thenReturn(mockEventsFlow)
+     }
+ 
+-    @After
+-    fun tearDown() {
+-        Intents.release()
++    @Test
++    @RequiresFlagsEnabled(Flags.FLAG_ENABLE_SYSTEM_CONTACTS_PICKER)
++    fun onCreate_setsHideOverlayWindows() {
++        val scenario = ActivityScenario.launch<ContactsPickerActivity>(baseIntent)
++        scenario.onActivity { activity ->
++            val attrs = activity.window.attributes
++            assertThat(
++                    attrs.privateFlags and
++                        WindowManager.LayoutParams.SYSTEM_FLAG_HIDE_NON_SYSTEM_OVERLAY_WINDOWS
++                )
++                .isNotEqualTo(0)
++        }
+     }
+ 
+     @Test
+@@ -224,11 +230,14 @@ class ContactsPickerActivityTest {
+     @Test
+     @RequiresFlagsEnabled(Flags.FLAG_ENABLE_SYSTEM_CONTACTS_PICKER)
+     fun decideOnHandlingIntent_returnsTrue_handlesInternally() {
++        val monitor = setUpChooserActivityMonitor()
++
+         // target SDK of calling app set to 37 in setUp
+         val scenario = ActivityScenario.launch<ContactsPickerActivity>(baseIntent)
+ 
+         scenario.onActivity { activity -> assertThat(activity.isFinishing).isFalse() }
+-        assertThat(Intents.getIntents().filter { it.action == Intent.ACTION_CHOOSER }).isEmpty()
++        assertThat(monitor.hits).isEqualTo(0)
++        InstrumentationRegistry.getInstrumentation().removeMonitor(monitor)
+     }
+ 
+     @Test
+@@ -240,11 +249,14 @@ class ContactsPickerActivityTest {
+             }
+         whenever(mockPackageManager.getApplicationInfo(testPackageName, 0)).doReturn(appInfo)
+         whenever(mockPackageManager.getPreferredActivities(any(), any(), any())).thenAnswer { 0 }
++        val monitor = setUpChooserActivityMonitor()
+ 
+         val scenario = ActivityScenario.launch<ContactsPickerActivity>(baseIntent)
+ 
+-        Intents.intended(hasAction(Intent.ACTION_CHOOSER))
++        assertThat(monitor.hits).isEqualTo(1)
+         assertThat(scenario.state).isEqualTo(Lifecycle.State.DESTROYED)
++
++        InstrumentationRegistry.getInstrumentation().removeMonitor(monitor)
+     }
+ 
+     @Test
+@@ -253,6 +265,8 @@ class ContactsPickerActivityTest {
+         whenever(mockPackageManager.getApplicationInfo(anyString(), anyInt()))
+             .thenThrow(PackageManager.NameNotFoundException())
+ 
++        val monitor = setUpChooserActivityMonitor()
++
+         val scenario = ActivityScenario.launch<ContactsPickerActivity>(baseIntent)
+ 
+         composeTestRule
+@@ -262,7 +276,8 @@ class ContactsPickerActivityTest {
+             .assertIsDisplayed()
+ 
+         scenario.onActivity { activity -> assertThat(activity.isFinishing).isFalse() }
+-        assertThat(Intents.getIntents().filter { it.action == Intent.ACTION_CHOOSER }).isEmpty()
++        assertThat(monitor.hits).isEqualTo(0)
++        InstrumentationRegistry.getInstrumentation().removeMonitor(monitor)
+     }
+ 
+     @Test
+@@ -424,15 +439,61 @@ class ContactsPickerActivityTest {
+     @RequiresFlagsEnabled(Flags.FLAG_ENABLE_SYSTEM_CONTACTS_PICKER)
+     @RequiresFlagsDisabled(FLAG_ENABLE_ACTION_PICK_TAKEOVER_IN_DROIDFOOD)
+     fun lowTargetSdk_withPreferredActivity_startsPreferredActivity() {
++        val prefActivityMonitor =
++            setUpLowTargetSdkAndPreferredActivityMonitor(blockPlatformCall = true)
++        val chooserActivityMonitor = setUpChooserActivityMonitor()
++
++        val scenario = ActivityScenario.launchActivityForResult<ContactsPickerActivity>(baseIntent)
++
++        assertThat(prefActivityMonitor.hits).isEqualTo(1)
++        assertThat(chooserActivityMonitor.hits).isEqualTo(0)
++        assertThat(scenario.state).isEqualTo(Lifecycle.State.DESTROYED)
++        assertThat(scenario.result.resultCode).isEqualTo(Activity.RESULT_CANCELED)
++        InstrumentationRegistry.getInstrumentation().apply {
++            removeMonitor(prefActivityMonitor)
++            removeMonitor(chooserActivityMonitor)
++        }
++    }
++
++    @Test
++    @RequiresFlagsEnabled(Flags.FLAG_ENABLE_SYSTEM_CONTACTS_PICKER)
++    @RequiresFlagsDisabled(FLAG_ENABLE_ACTION_PICK_TAKEOVER_IN_DROIDFOOD)
++    fun lowTargetSdk_withPreferredActivityAndActivityNotFound_fallsBackToChooser() {
++        val prefActivityMonitor =
++            setUpLowTargetSdkAndPreferredActivityMonitor(blockPlatformCall = false)
++        val chooserActivityMonitor = setUpChooserActivityMonitor()
++
++        val scenario = ActivityScenario.launchActivityForResult<ContactsPickerActivity>(baseIntent)
++
++        assertThat(prefActivityMonitor.hits).isEqualTo(1)
++        assertThat(chooserActivityMonitor.hits).isEqualTo(1)
++        assertThat(scenario.state).isEqualTo(Lifecycle.State.DESTROYED)
++        assertThat(scenario.result.resultCode).isEqualTo(Activity.RESULT_CANCELED)
++        InstrumentationRegistry.getInstrumentation().apply {
++            removeMonitor(prefActivityMonitor)
++            removeMonitor(chooserActivityMonitor)
++        }
++    }
++
++    private fun setUpChooserActivityMonitor(): Instrumentation.ActivityMonitor {
++        val instrumentation = InstrumentationRegistry.getInstrumentation()
++        val filter = IntentFilter(Intent.ACTION_CHOOSER)
++        val monitor = Instrumentation.ActivityMonitor(filter, null, true)
++        instrumentation.addMonitor(monitor)
++        return monitor
++    }
++
++    private fun setUpLowTargetSdkAndPreferredActivityMonitor(
++        blockPlatformCall: Boolean
++    ): Instrumentation.ActivityMonitor {
++        val prefActivityPackageName = "com.preferred.app"
++        val prefActivityName = prefActivityPackageName + ".PickerActivity"
+         val appInfo =
+             ApplicationInfo().apply {
+                 targetSdkVersion = ACTION_PICK_TAKEOVER_TARGET_SDK_THRESHOLD - 1
+             }
+         whenever(mockPackageManager.getApplicationInfo(testPackageName, 0)).doReturn(appInfo)
+-        val preferredComponent =
+-            ComponentName("com.preferred.app", "com.preferred.app.PickerActivity")
+-        Intents.intending(hasComponent(preferredComponent))
+-            .respondWith(Instrumentation.ActivityResult(Activity.RESULT_OK, null))
++        val preferredComponent = ComponentName(prefActivityPackageName, prefActivityName)
+         whenever(mockPackageManager.getPreferredActivities(any(), any(), anyOrNull())).thenAnswer {
+             val filters = it.getArgument<MutableList<IntentFilter>>(0)
+             val activities = it.getArgument<MutableList<ComponentName>>(1)
+@@ -443,11 +504,10 @@ class ContactsPickerActivityTest {
+             activities.add(preferredComponent)
+             1
+         }
+-
+-        val scenario = ActivityScenario.launch<ContactsPickerActivity>(baseIntent)
+-
+-        Intents.intended(hasComponent(preferredComponent))
+-        assertThat(scenario.state).isEqualTo(Lifecycle.State.DESTROYED)
++        val instrumentation = InstrumentationRegistry.getInstrumentation()
++        val monitor = Instrumentation.ActivityMonitor(prefActivityName, null, blockPlatformCall)
++        instrumentation.addMonitor(monitor)
++        return monitor
+     }
+ 
+     @Test

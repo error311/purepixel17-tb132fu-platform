@@ -1,21 +1,47 @@
 diff --git a/healthd/healthd_mode_charger.cpp b/healthd/healthd_mode_charger.cpp
-index b8b77fb76d1cb3b2d18bf2151b4e71ae9aa12357..c8cf8108267aae682e9dea97ce121b7967924ffd 100644
+index b8b77fb..e5153ea 100644
 --- a/healthd/healthd_mode_charger.cpp
 +++ b/healthd/healthd_mode_charger.cpp
-@@ -90,6 +90,7 @@ char* locale;
+@@ -89,7 +89,9 @@ char* locale;
+ #define UNPLUGGED_SHUTDOWN_TIME (10 * MSEC_PER_SEC)
  #define UNPLUGGED_DISPLAY_TIME (3 * MSEC_PER_SEC)
  #define MAX_BATT_LEVEL_WAIT_TIME (5 * MSEC_PER_SEC)
++#define HEADLESS_HEALTH_INTERVAL (5 * MSEC_PER_SEC)
  #define UNPLUGGED_SHUTDOWN_TIME_PROP "ro.product.charger.unplugged_shutdown_time"
 +#define BOOT_MIN_CAP_PROP "ro.product.charger.boot_min_cap"
  
  #define LAST_KMSG_MAX_SZ (32 * 1024)
  
-@@ -495,19 +496,17 @@ void Charger::ProcessKey(int code, int64_t now) {
+@@ -307,6 +309,12 @@ void Charger::UpdateScreenState(int64_t now) {
+ 
+     if (!batt_anim_.run || now < next_screen_transition_) return;
+ 
++    if (healthd_draw_ == nullptr) {
++        // Rendering failure must not leave an overdue zero-timeout poll.
++        next_screen_transition_ = now + HEADLESS_HEALTH_INTERVAL;
++        return;
++    }
++
+     // If battery status is not ready, keep checking in the defined time
+     if (health_info_.battery_status == BatteryStatus::UNKNOWN) {
+         if (wait_batt_level_timestamp_ == 0) {
+@@ -321,8 +329,6 @@ void Charger::UpdateScreenState(int64_t now) {
+         // If timeout and battery status is still not ready, draw unknown battery
+     }
+ 
+-    if (healthd_draw_ == nullptr) return;
+-
+     /* animation is over, blank screen and leave */
+     if (batt_anim_.num_cycles > 0 && batt_anim_.cur_cycle == batt_anim_.num_cycles) {
+         reset_animation(&batt_anim_);
+@@ -495,19 +501,19 @@ void Charger::ProcessKey(int code, int64_t now) {
                  /* We do not currently support booting from charger mode on
                     all devices. Check the property and continue booting or reboot
                     accordingly. */
 -                if (property_get_bool("ro.enable_boot_charger_mode", false)) {
-+                if (batt_anim_.cur_level < boot_min_cap_) {
++                if (!have_battery_state_ || health_info_.battery_level < 0 ||
++                    health_info_.battery_level > 100 ||
++                    health_info_.battery_level < boot_min_cap_) {
 +                    LOGV("[%" PRId64
 +                         "] ignore power-button press, battery level "
 +                         "less than minimum\n",
@@ -38,7 +64,61 @@ index b8b77fb76d1cb3b2d18bf2151b4e71ae9aa12357..c8cf8108267aae682e9dea97ce121b79
                  }
              } else {
                  /* if the key is pressed but timeout hasn't expired,
-@@ -854,7 +853,9 @@ void Charger::OnInit(struct healthd_config* config) {
+@@ -613,6 +619,19 @@ void Charger::OnHeartbeat() {
+     UpdateScreenState(now);
+ }
+ 
++bool Charger::ConsumeHeadlessHealthDeadline() {
++    const int64_t now = curr_time_ms();
++    if (!headless_health_polling_ || healthd_draw_ != nullptr ||
++        next_headless_health_check_ == -1 ||
++        now < next_headless_health_check_) {
++        return false;
++    }
++    // Rearm before fetching, including a failed HAL fetch. Unrelated input
++    // events must not postpone health indefinitely or create a busy loop.
++    next_headless_health_check_ = now + HEADLESS_HEALTH_INTERVAL;
++    return true;
++}
++
+ void Charger::OnHealthInfoChanged(const ChargerHealthInfo& health_info) {
+     if (!have_battery_state_) {
+         have_battery_state_ = true;
+@@ -622,6 +641,9 @@ void Charger::OnHealthInfoChanged(const ChargerHealthInfo& health_info) {
+         kick_animation(&batt_anim_);
+     }
+     health_info_ = health_info;
++    if (headless_health_polling_ && healthd_draw_ == nullptr) {
++        next_headless_health_check_ = curr_time_ms() + HEADLESS_HEALTH_INTERVAL;
++    }
+ 
+     if (property_get_bool("ro.charger_mode_autoboot", false)) {
+         if (health_info_.battery_level >= boot_min_cap_) {
+@@ -647,6 +669,10 @@ int Charger::OnPrepareToWait(void) {
+     if (next_screen_transition_ != -1) next_event = next_screen_transition_;
+     if (next_key_check_ != -1 && next_key_check_ < next_event) next_event = next_key_check_;
+     if (next_pwr_check_ != -1 && next_pwr_check_ < next_event) next_event = next_pwr_check_;
++    if (headless_health_polling_ && healthd_draw_ == nullptr && next_headless_health_check_ != -1 &&
++        next_headless_health_check_ < next_event) {
++        next_event = next_headless_health_check_;
++    }
+ 
+     if (next_event != -1 && next_event != INT64_MAX)
+         timeout = max(0, next_event - now);
+@@ -846,7 +872,12 @@ void Charger::OnInit(struct healthd_config* config) {
+     (void)ev_sync_sw_state(
+             std::bind(&Charger::SetSwCallback, this, std::placeholders::_1, std::placeholders::_2));
+ 
++    // No animation exists until the first real health sample. A separate
++    // deadline below still fetches health when that initial fetch fails.
+     next_screen_transition_ = -1;
++    next_headless_health_check_ = headless_health_polling_ && healthd_draw_ == nullptr
++                                         ? curr_time_ms() + HEADLESS_HEALTH_INTERVAL
++                                         : -1;
+     next_key_check_ = -1;
+     next_pwr_check_ = -1;
+     wait_batt_level_timestamp_ = 0;
+@@ -854,7 +885,9 @@ void Charger::OnInit(struct healthd_config* config) {
      // Retrieve healthd_config from the existing health HAL.
      configuration_->ChargerInitConfig(config);
  
@@ -49,8 +129,874 @@ index b8b77fb76d1cb3b2d18bf2151b4e71ae9aa12357..c8cf8108267aae682e9dea97ce121b79
  }
  
  int Charger::CreateDisplaySurface(const std::string& name, GRSurface** surface) {
+diff --git a/healthd/healthd_mode_charger_hidl.h b/healthd/healthd_mode_charger_hidl.h
+index 0149d07..3fdd375 100644
+--- a/healthd/healthd_mode_charger_hidl.h
++++ b/healthd/healthd_mode_charger_hidl.h
+@@ -39,9 +39,17 @@ class ChargerHidl : public ::android::ChargerConfigurationInterface,
+     }
+     bool ChargerEnableSuspend() override;
+     // HealthLoop overrides
+-    void Heartbeat() override { charger_->OnHeartbeat(); }
++    void Heartbeat() override {
++        if (charger_->ConsumeHeadlessHealthDeadline()) {
++            ScheduleBatteryUpdate();
++        }
++        charger_->OnHeartbeat();
++    }
+     int PrepareToWait() override { return charger_->OnPrepareToWait(); }
+-    void Init(struct healthd_config* config) override { charger_->OnInit(config); }
++    void Init(struct healthd_config* config) override {
++        charger_->EnableHeadlessHealthPolling();
++        charger_->OnInit(config);
++    }
+     // HalHealthLoop overrides
+     void OnHealthInfoChanged(const HealthInfo_2_1& health_info) override;
+ 
+diff --git a/healthd/include_charger/charger/healthd_mode_charger.h b/healthd/include_charger/charger/healthd_mode_charger.h
+index 29c9f5f..2a50cc2 100644
+--- a/healthd/include_charger/charger/healthd_mode_charger.h
++++ b/healthd/include_charger/charger/healthd_mode_charger.h
+@@ -82,6 +82,9 @@ class Charger {
+ 
+     // Hooks for ChargerConfigurationInterface
+     void OnHeartbeat();
++    // The loop binding must consume this deadline and fetch real health.
++    void EnableHeadlessHealthPolling() { headless_health_polling_ = true; }
++    bool ConsumeHeadlessHealthDeadline();
+     int OnPrepareToWait();
+     // |cookie| is passed to ChargerConfigurationInterface::ChargerInitConfig
+     void OnInit(struct healthd_config* config);
+@@ -115,6 +118,8 @@ class Charger {
+     bool screen_blanked_ = false;
+     bool init_screen_ = false;
+     int64_t next_screen_transition_ = 0;
++    int64_t next_headless_health_check_ = -1;
++    bool headless_health_polling_ = false;
+     int64_t next_key_check_ = 0;
+     int64_t next_pwr_check_ = 0;
+     int64_t wait_batt_level_timestamp_ = 0;
+diff --git a/init/Android.bp b/init/Android.bp
+index 2783c9b..5b6b6eb 100644
+--- a/init/Android.bp
++++ b/init/Android.bp
+@@ -90,6 +90,10 @@ init_device_sources = [
+     "sigchld_handler.cpp",
+     "snapuserd_transition.cpp",
+     "switch_root.cpp",
++    "tb132fu_camera_handoff.cpp",
++    "tb132fu_camera_startup.cpp",
++    "tb132fu_sd_fstab.cpp",
++    "tb132fu_sd_fstab_startup.cpp",
+     "tradeinmode.cpp",
+     "thread_pool.cpp",
+     "uevent_listener.cpp",
+@@ -200,6 +204,7 @@ libinit_cc_defaults {
+     ],
+     shared_libs: [
+         "libbase",
++        "libcrypto",
+         "libcutils",
+         "libdl",
+         "libext4_utils",
+diff --git a/init/init.cpp b/init/init.cpp
+index aec2688..5e8a9d1 100644
+--- a/init/init.cpp
++++ b/init/init.cpp
+@@ -89,6 +89,8 @@
+ #include "service.h"
+ #include "service_list.h"
+ #include "service_parser.h"
++#include "tb132fu_camera_handoff.h"
++#include "tb132fu_sd_fstab.h"
+ #include "sigchld_handler.h"
+ #include "snapuserd_transition.h"
+ #include "subcontext.h"
+@@ -269,12 +271,21 @@ void ResetWaitForProp() {
+         return {};
+     }
+ 
++    bool HasPendingShutdown() {
++        auto lock = std::lock_guard{shutdown_command_lock_};
++        return do_shutdown_;
++    }
++
+   private:
+     std::mutex shutdown_command_lock_;
+     std::string shutdown_command_ GUARDED_BY(shutdown_command_lock_);
+     bool do_shutdown_ = false;
+ } shutdown_state;
+ 
++bool IsShutdownPending() {
++    return IsShuttingDown() || shutdown_state.HasPendingShutdown();
++}
++
+ void DumpState() {
+     ServiceList::GetInstance().DumpState();
+     ActionManager::GetInstance().DumpState();
+@@ -1206,6 +1217,8 @@ int SecondStageMain(int argc, char** argv) {
+     ServiceList& sm = ServiceList::GetInstance();
+ 
+     LoadBootScripts(am, sm);
++    tb132fu::RegisterCameraStartupHandoff();
++    tb132fu::RegisterSdFstabHandoff();
+ 
+     // Turning this on and letting the INFO logging be discarded adds 0.2s to
+     // Nexus 9 boot time, so it's disabled by default.
+diff --git a/init/init.h b/init/init.h
+index 8bb84a1..d8cec9d 100644
+--- a/init/init.h
++++ b/init/init.h
+@@ -44,6 +44,9 @@ bool QueueControlMessage(const std::string& message, const std::string& name, pi
+ 
+ int SecondStageMain(int argc, char** argv);
+ 
++// Main-thread admission must reject both queued and active shutdown work.
++bool IsShutdownPending();
++
+ int StopServicesFromApex(const std::string& apex_name);
+ 
+ void RemoveServiceAndActionFromApex(const std::string& apex_name);
+diff --git a/init/tb132fu_camera_handoff.cpp b/init/tb132fu_camera_handoff.cpp
+new file mode 100644
+index 0000000..8b89af2
+--- /dev/null
++++ b/init/tb132fu_camera_handoff.cpp
+@@ -0,0 +1,87 @@
++/* SPDX-License-Identifier: Apache-2.0 */
++#include "tb132fu_camera_handoff.h"
++#include <cerrno>
++#include <charconv>
++#include <map>
++#include <sstream>
++
++namespace android::init::tb132fu {
++
++bool CameraGuardSnapshotReady(const std::string& text) {
++    // The proc ABI has an admission line followed by independent torch status.
++    // Match the original camera startup contract without imposing torch state.
++    std::istringstream input(text);
++    std::string line;
++    if (!std::getline(input, line)) return false;
++    std::istringstream stream(line);
++    std::map<std::string, std::string> fields;
++    std::string word;
++    while (stream >> word) {
++        auto equal = word.find('=');
++        if (equal == std::string::npos || !fields.emplace(word.substr(0, equal),
++                                                         word.substr(equal + 1)).second) return false;
++    }
++    const std::map<std::string, std::string> required = {
++        {"enabled", "1"}, {"phase", "1"}, {"ready", "1"}, {"error", "0"},
++        {"owner", "0"}, {"generation", "0"}, {"deadline_ns", "0"}, {"snapshot_ret", "0"}};
++    if (fields.size() != 11) return false;
++    for (const auto& [name, value] : required) {
++        if (fields.find(name) == fields.end() || fields.at(name) != value) return false;
++    }
++    for (const char* name : {"cpu_ns", "thermal_ns"}) {
++        if (fields.find(name) == fields.end()) return false;
++        const auto& value = fields.at(name);
++        uint64_t counter;
++        const auto result = std::from_chars(value.data(), value.data() + value.size(), counter, 10);
++        if (result.ec != std::errc() || result.ptr != value.data() + value.size()) return false;
++    }
++    if (fields.find("max_mC") == fields.end()) return false;
++    const auto& value = fields.at("max_mC");
++    int temperature;
++    const auto result = std::from_chars(value.data(), value.data() + value.size(), temperature, 10);
++    return result.ec == std::errc() && result.ptr == value.data() + value.size();
++}
++
++CameraHandoffResult CompleteCameraHandoff(CameraHandoffState& state,
++        const CameraHandoffObservation& o, CameraHandoffIO& io) {
++    CameraHandoffResult result;
++    if (!state.consumed.insert(o.generation).second) {
++        result.duplicate = true;
++        result.first_error = EALREADY;
++        result.reason = "duplicate-completion";
++        // Never act on a duplicate generation's PID/hold after PID reuse.
++        return result;
++    }
++    if (!o.normal_boot || !o.exited_normally || o.exit_status != 0) {
++        result.first_error = ECANCELED;
++        result.reason = "owner-failed-or-signalled";
++    } else if (o.launch_pid <= 0 || o.launch_pid != o.reaped_pid ||
++               o.launch_pid != o.completion_pid) {
++        result.first_error = ESTALE;
++        result.reason = "completion-owner-mismatch";
++    } else if (o.now_ns < o.launch_ns || o.now_ns - o.launch_ns > kStartupDeadlineNs ||
++               o.completion_ns < o.launch_ns || o.now_ns < o.completion_ns ||
++               o.now_ns - o.completion_ns > kCompletionFreshnessNs) {
++        result.first_error = ETIMEDOUT;
++        result.reason = "completion-expired";
++    } else if (state.camera_started || !o.hal_stopped || o.hal_updatable) {
++        result.first_error = EBUSY;
++        result.reason = "camera-not-an-owned-immediate-start";
++    } else if (!o.hold_active || !o.guard_ready) {
++        result.first_error = EAGAIN;
++        result.reason = "admission-or-hold-not-current";
++    } else {
++        const auto start = io.StartCamera();
++        result.start_accepted = start.accepted;
++        result.first_error = start.error;
++        result.reason = start.accepted ? "start-accepted" : "start-failed";
++        if (start.accepted) state.camera_started = true;
++    }
++    const auto retirement = io.RetireHold();
++    result.hold_retired = retirement.retired;
++    result.cleanup_error = retirement.first_error;
++    // A completed HAL start is not undone or hidden by a failed hold inverse.
++    return result;
++}
++
++}  // namespace android::init::tb132fu
+diff --git a/init/tb132fu_camera_handoff.h b/init/tb132fu_camera_handoff.h
+new file mode 100644
+index 0000000..406187c
+--- /dev/null
++++ b/init/tb132fu_camera_handoff.h
+@@ -0,0 +1,63 @@
++/* SPDX-License-Identifier: Apache-2.0 */
++#pragma once
++#include <cstdint>
++#include <set>
++#include <string>
++
++namespace android::init::tb132fu {
++
++constexpr uint64_t kStartupDeadlineNs = 80000000000ULL;
++constexpr uint64_t kCompletionFreshnessNs = 3000000000ULL;
++
++struct CameraHandoffState {
++    std::set<unsigned long> consumed;
++    bool camera_started = false;
++};
++
++struct CameraHandoffObservation {
++    unsigned long generation = 0;
++    int launch_pid = 0;
++    int reaped_pid = 0;
++    int completion_pid = 0;
++    uint64_t launch_ns = 0;
++    uint64_t completion_ns = 0;
++    uint64_t now_ns = 0;
++    bool exited_normally = false;
++    int exit_status = 0;
++    bool normal_boot = false;
++    bool hold_active = false;
++    bool guard_ready = false;
++    bool hal_stopped = false;
++    bool hal_updatable = false;
++};
++
++struct CameraStartResult {
++    bool accepted = false;
++    int error = 0;
++};
++struct CameraRetirementResult {
++    bool retired = false;
++    int first_error = 0;
++};
++struct CameraHandoffResult {
++    bool duplicate = false;
++    bool start_accepted = false;
++    bool hold_retired = false;
++    int first_error = 0;
++    int cleanup_error = 0;
++    const char* reason = "unobserved";
++};
++
++class CameraHandoffIO {
++  public:
++    virtual ~CameraHandoffIO() = default;
++    virtual CameraStartResult StartCamera() = 0;
++    virtual CameraRetirementResult RetireHold() = 0;
++};
++
++CameraHandoffResult CompleteCameraHandoff(CameraHandoffState& state,
++        const CameraHandoffObservation& observation, CameraHandoffIO& io);
++bool CameraGuardSnapshotReady(const std::string& text);
++void RegisterCameraStartupHandoff();
++
++}  // namespace android::init::tb132fu
+diff --git a/init/tb132fu_camera_handoff_test_standalone.cpp b/init/tb132fu_camera_handoff_test_standalone.cpp
+new file mode 100644
+index 0000000..8ffd93d
+--- /dev/null
++++ b/init/tb132fu_camera_handoff_test_standalone.cpp
+@@ -0,0 +1,102 @@
++/* SPDX-License-Identifier: Apache-2.0 */
++/* Offline transaction tests; production filesystem/service operations are not
++ * linked. This exercises the exact coordinator used by init's reap callback. */
++#include "tb132fu_camera_handoff.h"
++#include <cassert>
++#include <cerrno>
++#include <cstdio>
++
++using namespace android::init::tb132fu;
++
++struct RecordingIO : CameraHandoffIO {
++    int starts = 0;
++    int retirements = 0;
++    CameraStartResult start{true, 0};
++    CameraRetirementResult retirement{true, 0};
++    CameraStartResult StartCamera() override { ++starts; return start; }
++    CameraRetirementResult RetireHold() override { ++retirements; return retirement; }
++};
++
++static CameraHandoffObservation Valid() {
++    CameraHandoffObservation value;
++    value.generation = 7;
++    value.launch_pid = value.reaped_pid = value.completion_pid = 1234;
++    value.launch_ns = 1000000000;
++    value.completion_ns = 2000000000;
++    value.now_ns = 2100000000;
++    value.exited_normally = value.normal_boot = value.hold_active = true;
++    value.guard_ready = value.hal_stopped = true;
++    return value;
++}
++
++int main() {
++    const std::string guard = "enabled=1 phase=1 ready=1 error=0 owner=0 generation=0 deadline_ns=0 cpu_ns=0 thermal_ns=0 max_mC=42000 snapshot_ret=0";
++    assert(CameraGuardSnapshotReady(guard + "\ntorch_owner=123 torch_generation=7 torch_tickets=0 torch_pending=0 torch_error=0\n"));
++    for (const auto& pair : {std::pair{"ready=1", "ready=0"}, {"error=0", "error=-110"},
++                              {"owner=0", "owner=123"}, {"snapshot_ret=0", "snapshot_ret=-5"}}) {
++        auto bad = guard;
++        bad.replace(bad.find(pair.first), std::string(pair.first).size(), pair.second);
++        assert(!CameraGuardSnapshotReady(bad));
++    }
++    assert(!CameraGuardSnapshotReady(guard + " ready=1\n"));
++    {
++        CameraHandoffState state;
++        RecordingIO io;
++        auto result = CompleteCameraHandoff(state, Valid(), io);
++        assert(result.start_accepted && result.hold_retired && !result.first_error &&
++               !result.cleanup_error && io.starts == 1 && io.retirements == 1);
++        auto duplicate = CompleteCameraHandoff(state, Valid(), io);
++        assert(duplicate.duplicate && duplicate.first_error == EALREADY &&
++               io.starts == 1 && io.retirements == 1);
++    }
++    for (int variant = 0; variant < 12; ++variant) {
++        auto observation = Valid();
++        if (variant == 0) observation.exited_normally = false;  // death after offering
++        if (variant == 1) observation.exit_status = 98;        // publication/owner failure
++        if (variant == 2) observation.now_ns += kCompletionFreshnessNs + 1;
++        if (variant == 3) observation.now_ns = observation.launch_ns + kStartupDeadlineNs + 1;
++        if (variant == 4) observation.completion_pid++;
++        if (variant == 5) observation.completion_ns = observation.launch_ns - 1;
++        if (variant == 6) observation.completion_ns = observation.now_ns + 1;
++        if (variant == 7) observation.hold_active = false;
++        if (variant == 8) observation.guard_ready = false;
++        if (variant == 9) observation.hal_stopped = false;
++        if (variant == 10) observation.hal_updatable = true;
++        if (variant == 11) observation.normal_boot = false;  // queued/active shutdown
++        CameraHandoffState state;
++        RecordingIO io;
++        auto result = CompleteCameraHandoff(state, observation, io);
++        assert(!result.start_accepted && result.first_error && result.hold_retired &&
++               io.starts == 0 && io.retirements == 1);
++    }
++    {
++        CameraHandoffState state;
++        RecordingIO io;
++        io.start = {false, EIO};
++        auto result = CompleteCameraHandoff(state, Valid(), io);
++        assert(!result.start_accepted && result.first_error == EIO && result.hold_retired &&
++               io.starts == 1 && io.retirements == 1 && !state.camera_started);
++    }
++    {
++        CameraHandoffState state;
++        RecordingIO io;
++        io.start = {true, EIO};  // Real PID accepted; running property missing.
++        auto result = CompleteCameraHandoff(state, Valid(), io);
++        assert(result.start_accepted && result.first_error == EIO && state.camera_started &&
++               result.hold_retired && io.starts == 1 && io.retirements == 1);
++    }
++    {
++        CameraHandoffState state;
++        RecordingIO io;
++        io.retirement = {false, EACCES};
++        auto result = CompleteCameraHandoff(state, Valid(), io);
++        assert(result.start_accepted && !result.hold_retired && result.first_error == 0 &&
++               result.cleanup_error == EACCES && state.camera_started);
++        auto next = Valid();
++        next.generation++;
++        next.launch_pid = next.reaped_pid = next.completion_pid = 1235;
++        result = CompleteCameraHandoff(state, next, io);
++        assert(!result.start_accepted && result.first_error == EBUSY && io.starts == 1);
++    }
++    puts("PASS: tracked success, owner death/failure, stale/delayed/future/mismatched offer, missing hold/admission, unowned/updatable HAL, start failure, duplicate completion, and start-success/retirement-failure. No device/service operations.");
++}
+diff --git a/init/tb132fu_camera_startup.cpp b/init/tb132fu_camera_startup.cpp
+new file mode 100644
+index 0000000..3e89165
+--- /dev/null
++++ b/init/tb132fu_camera_startup.cpp
+@@ -0,0 +1,174 @@
++/* SPDX-License-Identifier: Apache-2.0 */
++#include "tb132fu_camera_handoff.h"
++
++#include <android-base/chrono_utils.h>
++#include <android-base/file.h>
++#include <android-base/logging.h>
++#include <android-base/parseint.h>
++#include <android-base/properties.h>
++#include <android-base/strings.h>
++#include <charconv>
++#include <cerrno>
++#include <chrono>
++#include <map>
++#include <memory>
++#include <sstream>
++#include <string>
++#include <unistd.h>
++
++#include "service.h"
++#include "service_list.h"
++#include "reboot.h"
++#include "init.h"
++
++namespace android::init::tb132fu {
++namespace {
++using android::base::GetProperty;
++using android::base::ReadFileToString;
++using android::base::SetProperty;
++using android::base::WriteStringToFile;
++constexpr const char* kGuard = "/proc/tb132fu_camera_native_guard";
++constexpr const char* kWakeLock = "/sys/power/wake_lock";
++constexpr const char* kWakeUnlock = "/sys/power/wake_unlock";
++
++uint64_t NowNs() {
++    return std::chrono::duration_cast<std::chrono::nanoseconds>(
++            android::base::boot_clock::now().time_since_epoch()).count();
++}
++
++bool Decimal(const std::string& text, uint64_t* value) {
++    if (text.empty()) return false;
++    const auto result = std::from_chars(text.data(), text.data() + text.size(), *value, 10);
++    return result.ec == std::errc() && result.ptr == text.data() + text.size();
++}
++
++bool GuardReady() {
++    std::string text;
++    if (!ReadFileToString(kGuard, &text)) return false;
++    return CameraGuardSnapshotReady(text);
++}
++
++bool Completion(int* pid, uint64_t* ns) {
++    std::istringstream stream(GetProperty("sys.tb132fu.camera_completion", ""));
++    std::string owner, timestamp, extra;
++    if (!(stream >> owner >> timestamp) || (stream >> extra)) return false;
++    return android::base::ParseInt(owner, pid) && *pid > 0 && Decimal(timestamp, ns);
++}
++
++class LiveHandoffIO final : public CameraHandoffIO {
++  public:
++    LiveHandoffIO(pid_t owner, Service* hal)
++        : hold_(owner > 0 ? "tb132fu-camera-startup-" + std::to_string(owner) : ""), hal_(hal) {}
++
++    bool HoldActive() const {
++        bool active = false;
++        return ReadActive(&active) && active;
++    }
++
++    CameraStartResult StartCamera() override {
++        if (IsShutdownPending()) return {false, ECANCELED};
++        if (!hal_ || hal_->pid() != 0 || hal_->is_updatable()) return {false, EBUSY};
++        auto result = hal_->Start();
++        if (!result.ok()) {
++            LOG(ERROR) << "TB132FU_CAMERA_HANDOFF start: " << result.error();
++            return {false, result.error().code()};
++        }
++        const bool accepted = hal_->pid() > 0;
++        const bool running = accepted &&
++                GetProperty("init.svc.camerahalserver", "") == "running";
++        // A real launched PID remains an accepted start even if its optional
++        // state-property observation failed; never retry that launch.
++        return {accepted, running ? 0 : EIO};
++    }
++
++    CameraRetirementResult RetireHold() override {
++        if (hold_.empty()) return {false, EINVAL};
++        bool active = false;
++        const bool observed = ReadActive(&active);
++        int first = observed ? 0 : errno;
++        if (observed && !active) return {true, 0};
++        if (!WriteStringToFile(hold_ + "\n", kWakeUnlock) && !first) first = errno;
++        const bool reread = ReadActive(&active);
++        if (!reread && !first) first = errno;
++        if (reread && !active) return {true, first};
++        return {false, first ? first : EIO};
++    }
++
++  private:
++    bool ReadActive(bool* active) const {
++        if (hold_.empty()) { errno = EINVAL; return false; }
++        std::string text;
++        if (!ReadFileToString(kWakeLock, &text)) return false;
++        // This legacy sysfs list is bounded by PAGE_SIZE. A full buffer cannot
++        // prove that an absent token is retired; keep that observation unknown.
++        if (text.size() >= static_cast<size_t>(getpagesize() - 1)) {
++            errno = EOVERFLOW;
++            return false;
++        }
++        std::istringstream stream(text);
++        std::string word;
++        *active = false;
++        while (stream >> word) if (word == hold_) *active = true;
++        return true;
++    }
++    std::string hold_;
++    Service* hal_;
++};
++}  // namespace
++
++void RegisterCameraStartupHandoff() {
++    if (!android::base::EqualsIgnoreCase(GetProperty("ro.product.vendor.device", ""), "TB132FU")) return;
++    auto* worker = ServiceList::GetInstance().FindService("tb132fu_camera_startup");
++    const std::vector<std::string> expected = {"/system_ext/bin/tb132fu-startup", "camera"};
++    if (!worker || !worker->is_override() || worker->args() != expected ||
++            !(worker->flags() & SVC_ONESHOT)) {
++        LOG(ERROR) << "TB132FU_CAMERA_HANDOFF missing fixed enforcing startup definition";
++        return;
++    }
++    const std::string alias = GetProperty("ro.boot.tb132fu_r", "");
++    if (alias.empty()) return;
++    auto state = std::make_shared<CameraHandoffState>();
++    worker->AddReapCallback([worker, state, alias](const siginfo_t& info) {
++        CameraHandoffObservation observation;
++        observation.generation = worker->start_order();
++        observation.launch_pid = worker->pid();
++        observation.reaped_pid = info.si_pid;
++        observation.launch_ns = std::chrono::duration_cast<std::chrono::nanoseconds>(
++                worker->time_started().time_since_epoch()).count();
++        observation.now_ns = NowNs();
++        observation.exited_normally = info.si_code == CLD_EXITED;
++        observation.exit_status = info.si_status;
++        observation.normal_boot = !IsShutdownPending() && GetProperty("sys.boot_completed", "") == "1" &&
++                GetProperty("ro.boot.force_normal_boot", "") == "1" &&
++                GetProperty("ro.boot.tb132fu_r", "") == alias;
++        (void)Completion(&observation.completion_pid, &observation.completion_ns);
++        auto* hal = ServiceList::GetInstance().FindService("camerahalserver");
++        observation.hal_stopped = hal && hal->pid() == 0 &&
++                GetProperty("init.svc.camerahalserver", "") == "stopped";
++        observation.hal_updatable = hal && hal->is_updatable();
++        LiveHandoffIO io(observation.launch_pid, hal);
++        observation.hold_active = io.HoldActive();
++        // Quiescent/failed/expired workers do not ask sensing for continuity.
++        if (observation.normal_boot && observation.exited_normally && info.si_status == 0 &&
++                observation.hold_active && observation.hal_stopped && !observation.hal_updatable &&
++                observation.now_ns >= observation.launch_ns &&
++                observation.now_ns - observation.launch_ns <= kStartupDeadlineNs) {
++            observation.guard_ready = GuardReady();
++        }
++        // Reads above are not part of the freshness budget. Decide from a
++        // current clock and the real pending/active teardown state.
++        observation.now_ns = NowNs();
++        observation.normal_boot = observation.normal_boot && !IsShutdownPending();
++        auto result = CompleteCameraHandoff(*state, observation, io);
++        const char* status = result.start_accepted ?
++                (result.first_error ? "started-observation-missing" :
++                 (result.hold_retired ? "running-retired" : "running-hold-retained")) : "rejected";
++        if (!result.duplicate) (void)SetProperty("sys.tb132fu.camera_startup_status", status);
++        LOG(INFO) << "TB132FU_CAMERA_HANDOFF generation=" << observation.generation
++                  << " pid=" << observation.launch_pid << " exit_kind=" << info.si_code
++                  << " exit_status=" << info.si_status << " result=" << result.reason
++                  << " started=" << result.start_accepted << " first_error=" << result.first_error
++                  << " hold_retired=" << result.hold_retired << " cleanup_error=" << result.cleanup_error;
++    });
++}
++}  // namespace android::init::tb132fu
+diff --git a/init/tb132fu_sd_fstab.cpp b/init/tb132fu_sd_fstab.cpp
+new file mode 100644
+index 0000000..d872f78
+--- /dev/null
++++ b/init/tb132fu_sd_fstab.cpp
+@@ -0,0 +1,20 @@
++/* SPDX-License-Identifier: Apache-2.0 */
++#include "tb132fu_sd_fstab.h"
++#include <cerrno>
++
++namespace android::init::tb132fu {
++SdFstabResult CompleteSdFstab(SdFstabIO& io) {
++    int result = io.Validate(false);
++    if (result == 0) return {true, 0, 0};
++    if (result != 1) return {false, result < 0 ? result : -EIO, 0};
++    result = io.Bind();
++    if (result) return {false, result < 0 ? result : -EIO, 0};
++    result = io.MakeReadOnly();
++    if (!result) result = io.Validate(true);
++    if (!result) return {true, 0, 0};
++    const int first = result < 0 ? result : -EIO;
++    const int inverse = io.Withdraw();
++    // The immutable packaged backing remains retained even if withdrawal fails.
++    return {false, first, inverse < 0 ? inverse : (inverse ? -EIO : 0)};
++}
++}  // namespace android::init::tb132fu
+diff --git a/init/tb132fu_sd_fstab.h b/init/tb132fu_sd_fstab.h
+new file mode 100644
+index 0000000..a9a94dc
+--- /dev/null
++++ b/init/tb132fu_sd_fstab.h
+@@ -0,0 +1,22 @@
++/* SPDX-License-Identifier: Apache-2.0 */
++#pragma once
++
++namespace android::init::tb132fu {
++struct SdFstabResult {
++    bool ready = false;
++    int first_error = 0;
++    int inverse_error = 0;
++};
++class SdFstabIO {
++  public:
++    virtual ~SdFstabIO() = default;
++    // 0: verified new immutable view; 1: accepted original awaiting bind;
++    // negative: actual validation failure. After bind only 0 is success.
++    virtual int Validate(bool after_bind) = 0;
++    virtual int Bind() = 0;
++    virtual int MakeReadOnly() = 0;
++    virtual int Withdraw() = 0;
++};
++SdFstabResult CompleteSdFstab(SdFstabIO& io);
++void RegisterSdFstabHandoff();
++}  // namespace android::init::tb132fu
+diff --git a/init/tb132fu_sd_fstab_startup.cpp b/init/tb132fu_sd_fstab_startup.cpp
+new file mode 100644
+index 0000000..265a731
+--- /dev/null
++++ b/init/tb132fu_sd_fstab_startup.cpp
+@@ -0,0 +1,140 @@
++/* SPDX-License-Identifier: Apache-2.0 */
++#include "tb132fu_sd_fstab.h"
++
++#include <android-base/file.h>
++#include <android-base/logging.h>
++#include <android-base/properties.h>
++#include <android-base/strings.h>
++#include <openssl/sha.h>
++#include <sys/mount.h>
++#include <sys/stat.h>
++#include <sys/statvfs.h>
++#include <cerrno>
++#include <cstdint>
++#include <cstdlib>
++#include <memory>
++#include <sstream>
++#include <string>
++#include <vector>
++
++#include "init.h"
++#include "service.h"
++#include "service_list.h"
++
++namespace android::init::tb132fu {
++namespace {
++using android::base::GetProperty;
++constexpr const char* kSource = "/system_ext/etc/tb132fu-startup/fstab.mt8797";
++constexpr const char* kTarget = "/vendor/etc/fstab.mt8797";
++constexpr const char* kOld = "9b841e46e3424b46d19126b3f31a269075f5f6a6fb8489b7cd025cb2aeeee0c8";
++constexpr const char* kNew = "8d145adeb87b823d261449921a7114f8017c0a23416d7f65cf5dbd8081df8194";
++
++int Error() { return errno ? -errno : -EIO; }
++
++int Digest(const std::string& path, std::string* digest) {
++    struct stat st;
++    if (stat(path.c_str(), &st)) return Error();
++    if (!S_ISREG(st.st_mode) || st.st_uid != 0 || (st.st_mode & 0022) ||
++            st.st_size <= 0 || st.st_size > 65536) return -EPERM;
++    std::string bytes;
++    if (!android::base::ReadFileToString(path, &bytes)) return Error();
++    if (bytes.size() != static_cast<size_t>(st.st_size)) return -EIO;
++    unsigned char hash[SHA256_DIGEST_LENGTH];
++    SHA256(reinterpret_cast<const unsigned char*>(bytes.data()), bytes.size(), hash);
++    static constexpr char hex[] = "0123456789abcdef";
++    digest->clear();
++    for (unsigned char byte : hash) {
++        digest->push_back(hex[byte >> 4]);
++        digest->push_back(hex[byte & 15]);
++    }
++    return 0;
++}
++
++int CheckReadOnly(const char* path) {
++    struct statvfs st;
++    if (statvfs(path, &st)) return Error();
++    return (st.f_flag & ST_RDONLY) ? 0 : -EROFS;
++}
++
++class LiveSdFstabIO final : public SdFstabIO {
++  public:
++    int Validate(bool after_bind) override {
++        char* actual = realpath(kTarget, nullptr);
++        if (!actual) return Error();
++        target_ = actual;
++        free(actual);
++        std::string source_hash, target_hash;
++        int result = Digest(kSource, &source_hash);
++        if (result) return result;
++        if (source_hash != kNew) return -EPERM;
++        result = CheckReadOnly(kSource);
++        if (result) return result;
++        result = Digest(target_, &target_hash);
++        if (result) return result;
++        std::string mounts;
++        if (!android::base::ReadFileToString("/proc/self/mountinfo", &mounts)) return Error();
++        std::istringstream stream(mounts);
++        std::string line;
++        unsigned count = 0;
++        bool read_only = false;
++        while (std::getline(stream, line)) {
++            std::istringstream row(line);
++            std::string id, parent, device, root, point, options;
++            if (!(row >> id >> parent >> device >> root >> point >> options)) return -EINVAL;
++            if (point != target_) continue;
++            ++count;
++            read_only = ("," + options + ",").find(",ro,") != std::string::npos;
++        }
++        result = CheckReadOnly(target_.c_str());
++        if (result) return result;
++        if (target_hash == kOld && !after_bind && count == 0) return 1;
++        if (target_hash != kNew || count > 1) return -EINVAL;
++        // A correctly shipped original vendor file needs no bind. Any file
++        // bind, including reentry after a failed remount, must be our exact view.
++        if (!count) return after_bind ? -EINVAL : 0;
++        struct stat left, right;
++        if (stat(kSource, &left) || stat(target_.c_str(), &right)) return Error();
++        return read_only && left.st_dev == right.st_dev && left.st_ino == right.st_ino ? 0 : -EINVAL;
++    }
++    int Bind() override {
++        return mount(kSource, target_.c_str(), nullptr, MS_BIND, nullptr) ? Error() : 0;
++    }
++    int MakeReadOnly() override {
++        return mount(kSource, target_.c_str(), nullptr,
++                     MS_BIND | MS_REMOUNT | MS_RDONLY | MS_NOSUID | MS_NODEV | MS_NOEXEC,
++                     nullptr) ? Error() : 0;
++    }
++    int Withdraw() override { return umount(target_.c_str()) ? Error() : 0; }
++  private:
++    std::string target_;
++};
++}  // namespace
++
++void RegisterSdFstabHandoff() {
++    if (!android::base::EqualsIgnoreCase(GetProperty("ro.product.vendor.device", ""), "TB132FU")) return;
++    auto* worker = ServiceList::GetInstance().FindService("tb132fu_native_sd_fstab");
++    const std::vector<std::string> args = {"/system_ext/bin/tb132fu-startup", "sd-fstab"};
++    if (!worker || !worker->is_override() || worker->args() != args ||
++            !(worker->flags() & SVC_ONESHOT)) return;
++    auto retired = std::make_shared<uint64_t>(0);
++    worker->AddReapCallback([worker, retired](const siginfo_t& info) {
++        const auto generation = worker->start_order();
++        if (generation && generation == *retired) return;
++        *retired = generation;
++        SdFstabResult result{false, -ECANCELED, 0};
++        // Reap callbacks precede UnSetExec and PID clearing: this completes
++        // before the qualified early-fs exec_start can advance to vold.
++        if (generation && worker->pid() > 0 && worker->pid() == info.si_pid &&
++                (worker->flags() & SVC_EXEC) && info.si_code == CLD_EXITED && info.si_status == 0 &&
++                GetProperty("ro.boot.tb132fu_r", "") == "v514" &&
++                GetProperty("ro.boot.force_normal_boot", "") == "1" && !IsShutdownPending()) {
++            LiveSdFstabIO io;
++            result = CompleteSdFstab(io);
++        }
++        (void)android::base::SetProperty("sys.tb132fu.sd_fstab_status", result.ready ? "ready" : "failed");
++        LOG(INFO) << "TB132FU_SD_FSTAB generation=" << generation << " pid=" << info.si_pid
++                  << " ready=" << result.ready << " first_error=" << result.first_error
++                  << " inverse_error=" << result.inverse_error;
++    });
++}
++}  // namespace android::init::tb132fu
+diff --git a/init/tb132fu_sd_fstab_test_standalone.cpp b/init/tb132fu_sd_fstab_test_standalone.cpp
+new file mode 100644
+index 0000000..2ca1df9
+--- /dev/null
++++ b/init/tb132fu_sd_fstab_test_standalone.cpp
+@@ -0,0 +1,50 @@
++/* SPDX-License-Identifier: Apache-2.0 */
++#include "tb132fu_sd_fstab.h"
++#include <cassert>
++#include <cerrno>
++#include <vector>
++using namespace android::init::tb132fu;
++
++struct IO final : SdFstabIO {
++    int initial = 1, bind = 0, read_only = 0, final = 0, inverse = 0;
++    std::vector<int> calls;
++    int Validate(bool after) override { calls.push_back(after ? 4 : 1); return after ? final : initial; }
++    int Bind() override { calls.push_back(2); return bind; }
++    int MakeReadOnly() override { calls.push_back(3); return read_only; }
++    int Withdraw() override { calls.push_back(5); return inverse; }
++};
++
++int main() {
++    IO io;
++    auto result = CompleteSdFstab(io);
++    assert(result.ready && !result.first_error && !result.inverse_error);
++    assert((io.calls == std::vector<int>{1,2,3,4}));
++    io = IO{}; io.initial = 0;
++    assert(CompleteSdFstab(io).ready && (io.calls == std::vector<int>{1}));
++    for (int error : {-EPERM, -EIO, -EINVAL}) {
++        io = IO{}; io.initial = error;
++        result = CompleteSdFstab(io);
++        assert(!result.ready && result.first_error == error && !result.inverse_error);
++        assert((io.calls == std::vector<int>{1}));
++    }
++    io = IO{}; io.bind = -EACCES;
++    result = CompleteSdFstab(io);
++    assert(!result.ready && result.first_error == -EACCES && !result.inverse_error);
++    assert((io.calls == std::vector<int>{1,2}));
++    for (bool remount_failed : {false, true}) {
++        io = IO{};
++        if (remount_failed) io.read_only = -EROFS; else io.final = -EINVAL;
++        io.inverse = -EBUSY;
++        result = CompleteSdFstab(io);
++        assert(!result.ready && result.first_error == (remount_failed ? -EROFS : -EINVAL));
++        assert(result.inverse_error == -EBUSY && io.calls.back() == 5);
++        // Failed withdrawal retains a wrong view. A later validator refusal
++        // must not admit a fresh mount on that retained binding.
++        io.calls.clear(); io.initial = -EUCLEAN;
++        result = CompleteSdFstab(io);
++        assert(!result.ready && result.first_error == -EUCLEAN && io.calls.size() == 1);
++    }
++    io = IO{}; io.final = 1;
++    result = CompleteSdFstab(io);
++    assert(!result.ready && result.first_error == -EIO && io.calls.back() == 5);
++}
+diff --git a/libcutils/ashmem-dev.cpp b/libcutils/ashmem-dev.cpp
+index 63a0cbf..4d3a70a 100644
+--- a/libcutils/ashmem-dev.cpp
++++ b/libcutils/ashmem-dev.cpp
+@@ -201,7 +201,26 @@ static bool is_memfd_fd(int fd) {
+         ALOGE("readlink(%s) failed: %m", fd_path.c_str());
+         return false;
+     }
+-    return result.starts_with("/memfd:");
++
++    if (!result.starts_with("/memfd:")) {
++        return false;
++    }
++
++    // b/498720726: Ensure that the memfd has the same restrictions on its size that an ashmem fd
++    // would. Otherwise, memfds that aren't sealed against size changes can be treated as valid
++    // ashmem fds. The size of the memory associated with those fds can then be changed while a
++    // process is using it, leading to time of check to time of use issues.
++    int seals = fcntl(fd, F_GET_SEALS);
++    if (seals == -1) {
++        ALOGE("is_memfd_fd(%d): F_GET_SEALS failed: %m", fd);
++        return false;
++    }
++
++    if ((seals & (F_SEAL_GROW | F_SEAL_SHRINK)) != (F_SEAL_GROW | F_SEAL_SHRINK)) {
++        return false;
++    }
++
++    return true;
+ }
+ 
+ int ashmem_valid(int fd) {
 diff --git a/libprocessgroup/setup/cgroup_map_write.cpp b/libprocessgroup/setup/cgroup_map_write.cpp
-index 0b26e9568e9d2cb6d94ae2287592069cf79ef95d..281b115d8207e1483dea665f466ea402e1bc4538 100644
+index 0b26e95..281b115 100644
 --- a/libprocessgroup/setup/cgroup_map_write.cpp
 +++ b/libprocessgroup/setup/cgroup_map_write.cpp
 @@ -290,7 +290,19 @@ bool CgroupSetup() {

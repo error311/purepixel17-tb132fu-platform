@@ -1,0 +1,102 @@
+diff --git a/src/common/ieee802_11_defs.h b/src/common/ieee802_11_defs.h
+index ada3f00e833abfdb46f8e1fea6998c73d556be1e..94ebf66877495ad1c1782196c05c7e59f55c6810 100644
+--- a/src/common/ieee802_11_defs.h
++++ b/src/common/ieee802_11_defs.h
+@@ -2738,7 +2738,7 @@ struct ieee80211_he_mu_edca_parameter_set {
+ #define RNR_TBTT_INFO_MLD_PARAM2_LINK_DISABLED  0x20
+ 
+ /* IEEE Std 802.11be-2024, 9.4.2.321 - EHT Operation element */
+-#define EHT_OPERATION_ELEM_MIN_LEN                       1
++#define EHT_OPERATION_ELEM_MIN_LEN                       5
+ 
+ /* Figure 9-1074j: EHT Operation Parameters field format */
+ #define EHT_OPER_INFO_PRESENT                          BIT(0)
+diff --git a/src/p2p/p2p_pd.c b/src/p2p/p2p_pd.c
+index d9bff5a68cee6ac5f638edb7a39cc16d8345bf8e..09339fc637f3b1b0d6abf4d8922172a803e3dfa5 100644
+--- a/src/p2p/p2p_pd.c
++++ b/src/p2p/p2p_pd.c
+@@ -766,6 +766,12 @@ static void p2p_process_prov_disc_bootstrap_req(struct p2p_data *p2p,
+ 			p2p_dbg(p2p, "Truncated PBMA");
+ 			return;
+ 		}
++
++		if (cookie_len > sizeof(dev->bootstrap_params->cookie)) {
++			p2p_dbg(p2p, "Too long PBMA cookie");
++			return;
++		}
++
+ 		cookie = pos;
+ 
+ 		if (!dev->bootstrap_params ||
+diff --git a/wpa_supplicant/Android.bp b/wpa_supplicant/Android.bp
+index 09b5bc1511ca3b0e1aa371f9d7546c33283ade2c..04bcf276b0a98a001fcebf4b3e3f5d7122b6b793 100644
+--- a/wpa_supplicant/Android.bp
++++ b/wpa_supplicant/Android.bp
+@@ -696,6 +696,7 @@ cc_library {
+         misc_undefined: [
+             "unsigned-integer-overflow",
+             "signed-integer-overflow",
++            "bounds",
+         ],
+         cfi: true,
+     },
+diff --git a/wpa_supplicant/aidl/sta_iface.cpp b/wpa_supplicant/aidl/sta_iface.cpp
+index 75f664b21d5609574d7af1e8f1af38cdcbc12478..8b785ee66d3fbfaecd5bb275d996128fdddf1abb 100644
+--- a/wpa_supplicant/aidl/sta_iface.cpp
++++ b/wpa_supplicant/aidl/sta_iface.cpp
+@@ -884,7 +884,7 @@ bool StaIface::isValid()
+ {
+ 	return validateAndCall(
+ 		this, SupplicantStatusCode::FAILURE_IFACE_INVALID,
+-		&StaIface::generateDppBootstrapInfoForResponderInternal, _aidl_return, 
++		&StaIface::generateDppBootstrapInfoForResponderInternal, _aidl_return,
+ 		in_macAddress, in_deviceInfo, in_curve);
+ }
+ 
+@@ -1853,7 +1853,7 @@ ndk::ScopedAStatus StaIface::stopDppInitiatorInternal()
+ 
+ std::pair<DppResponderBootstrapInfo, ndk::ScopedAStatus>
+ StaIface::generateDppBootstrapInfoForResponderInternal(
+-	const std::vector<uint8_t> &mac_address, 
++	const std::vector<uint8_t> &mac_address,
+ 	const std::string& device_info, DppCurve curve)
+ {
+ #ifdef CONFIG_DPP
+@@ -2430,13 +2430,15 @@ static int set_type4_frame_classifier(QosPolicyScsData qos_policy_data,
+ 	}
+ 
+ 	if (inMask & static_cast<uint32_t>(QosPolicyClassifierParamsMask::FLOW_LABEL)) {
++		// Flow label is expected to have a length of 3 bytes.
+ 		if (qos_policy_data.classifierParams.flowLabelIpv6.size() !=
+ 		    sizeof(param->ip_params.v6.flow_label)) {
+ 			wpa_printf(MSG_ERROR, "Invalid flow label");
+ 			return -1;
+ 		}
+-		os_memcpy(param->ip_params.v6.flow_label, qos_policy_data.classifierParams.flowLabelIpv6.data(),
+-			  sizeof(qos_policy_data.classifierParams.flowLabelIpv6));
++		os_memcpy(param->ip_params.v6.flow_label,
++			qos_policy_data.classifierParams.flowLabelIpv6.data(),
++			sizeof(param->ip_params.v6.flow_label));
+ 
+ 		/* Classifier Mask - bit 7 = flow level */
+ 		classifier_mask |= BIT(7);
+diff --git a/wpa_supplicant/robust_av.c b/wpa_supplicant/robust_av.c
+index 588f8c72922ef0a5d991474917a5a61941b5cb68..14b80cc3bb5923fd6fccfc4319f11bd1244d7592 100644
+--- a/wpa_supplicant/robust_av.c
++++ b/wpa_supplicant/robust_av.c
+@@ -1072,13 +1072,13 @@ void wpas_handle_robust_av_scs_recv_action(struct wpa_supplicant *wpa_s,
+ 		return;
+ 	}
+ 
+-	scs_resp[0] = (int *) os_zalloc(num_active_scs);
++	scs_resp[0] = os_calloc(num_active_scs, sizeof(int));
+ 	if (!scs_resp[0]) {
+ 		wpa_printf(MSG_ERROR, "Failed to allocate memory for scs_resp");
+ 		return;
+ 	}
+ 
+-	scs_resp[1] = (int *) os_zalloc(num_active_scs);
++	scs_resp[1] = os_calloc(num_active_scs, sizeof(int));
+ 	if (!scs_resp[1]) {
+ 		os_free(scs_resp[0]);
+ 		wpa_printf(MSG_ERROR, "Failed to allocate memory for scs_resp");
