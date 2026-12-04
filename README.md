@@ -1,8 +1,8 @@
-# Pure Pixel 17.2 R8 Android platform integration
+# Pure Pixel 17.2 R9 Android platform integration
 
 Source-only Android 17.2 QPR2 platform patches for the Lenovo Tab P11 Pro Gen 2
-(TB132FU). R8 uses the Android 17.2 QPR2 platform base and the December 1, 2026
-platform security level.
+(TB132FU). R9 uses the Android 17.2 QPR2 platform base and the December 1, 2026
+platform security level. R9 adds the maintenance kernel label in About tablet.
 
 - [Android device tree](https://github.com/error311/android_device_lenovo_tb132fu)
 - [6.12 K2 kernel source](https://github.com/error311/tb132fu-kernel)

@@ -2689,10 +2689,10 @@ index 0000000000000000000000000000000000000000..cfab2512b6271d4bb26d1ca758a16cd2
 +}
 diff --git a/src/com/android/settings/tb132fu/Tb132fuUtils.java b/src/com/android/settings/tb132fu/Tb132fuUtils.java
 new file mode 100644
-index 0000000000000000000000000000000000000000..2bf5ef85b1a980d231eb799e5cef891634a67c54
+index 0000000000000000000000000000000000000000..a0c706da4c7c527fff901d1dc7f202f80e984f18
 --- /dev/null
 +++ b/src/com/android/settings/tb132fu/Tb132fuUtils.java
-@@ -0,0 +1,44 @@
+@@ -0,0 +1,46 @@
 +/*
 + * Copyright (C) 2026 The Android Open Source Project
 + * SPDX-License-Identifier: Apache-2.0
@@ -2723,16 +2723,18 @@ index 0000000000000000000000000000000000000000..2bf5ef85b1a980d231eb799e5cef8916
 +        return "tb132fu".equalsIgnoreCase(device) || "tb132fu".equalsIgnoreCase(vendorDevice);
 +    }
 +
-+    /** Presents the qualified R8 kernel identity without renaming its module release. */
++    /** Shows the release kernel identity while retaining the shared module ABI. */
 +    public static String getFormattedKernelVersion(Context context) {
++        String incremental = Build.VERSION.INCREMENTAL;
++        boolean maintenance = "PurePixel17.2.TB132FU.R9".equals(incremental);
 +        if (isTb132fu()
-+                && "PurePixel17.2.TB132FU.R8".equals(Build.VERSION.INCREMENTAL)
++                && (maintenance || "PurePixel17.2.TB132FU.R8".equals(incremental))
 +                && "6.12.119-tb132fu-K1".equals(Os.uname().release)) {
-+            // A95 retains the reproducible base timestamp in uname -v.
 +            Locale locale = context.getResources().getConfiguration().getLocales().get(0);
-+            String buildDate = LocalDate.of(2026, 12, 3)
++            String buildDate = LocalDate.of(2026, 12, maintenance ? 4 : 3)
 +                    .format(DateTimeFormatter.ofLocalizedDate(FormatStyle.MEDIUM).withLocale(locale));
-+            return "6.12.119-tb132fu-K2\n" + buildDate;
++            String kernel = maintenance ? "6.12.119-tb132fu-K3" : "6.12.119-tb132fu-K2";
++            return kernel + "\n" + buildDate;
 +        }
 +        return DeviceInfoUtils.getFormattedKernelVersion(context);
 +    }
