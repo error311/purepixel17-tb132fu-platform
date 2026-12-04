@@ -1,0 +1,94 @@
+diff --git a/java/androidmk.go b/java/androidmk.go
+index 07904fb15d6f9e945d739bb734cf828d09ad1d45..cc52d428241841be8855008dce22e7135f1c074a 100644
+--- a/java/androidmk.go
++++ b/java/androidmk.go
+@@ -16,6 +16,7 @@ package java
+ 
+ import (
+ 	"fmt"
++	"strings"
+ 
+ 	"android/soong/android"
+ )
+@@ -538,6 +539,11 @@ func (a *AndroidAppImport) PrepareAndroidMKProviderInfo(config android.Config) *
+ 	if len(a.dexpreopter.builtInstalled) > 0 {
+ 		info.PrimaryInfo.SetString("LOCAL_SOONG_BUILT_INSTALLED", a.dexpreopter.builtInstalled)
+ 	}
++	// Use the same APK basename for the Make and Soong certificate lists.
++	if filename := String(a.properties.Filename); filename != "" {
++		apk := strings.TrimSuffix(a.outputFile.Base(), ".gz")
++		info.PrimaryInfo.SetString("LOCAL_MODULE_STEM", strings.TrimSuffix(apk, ".apk"))
++	}
+ 	info.PrimaryInfo.AddStrings("LOCAL_INSTALLED_MODULE_STEM", a.installPath.Rel())
+ 	if Bool(a.properties.Export_package_resources) {
+ 		info.PrimaryInfo.SetPath("LOCAL_SOONG_RESOURCE_EXPORT_PACKAGE", a.outputFile)
+diff --git a/java/app_import_test.go b/java/app_import_test.go
+index f690f4519357a62c397a9103edeef8de3941b644..1fd661b7253e9ed2138238fd6f87c2c684548820 100644
+--- a/java/app_import_test.go
++++ b/java/app_import_test.go
+@@ -459,6 +459,10 @@ func TestAndroidAppImport_Filename(t *testing.T) {
+ 				t.Errorf("Incorrect LOCAL_INSTALLED_MODULE_STEM value '%s', expected '%s'",
+ 					actualValues, expectedValues)
+ 			}
++			if test.name == "bar" || test.name == "compressed_bar" {
++				android.AssertDeepEquals(t, "APK certificate stem uses the custom filename",
++					[]string{"bar_sample"}, info.PrimaryInfo.EntryMap["LOCAL_MODULE_STEM"])
++			}
+ 			android.AssertStringEquals(t, "unexpected LOCAL_SOONG_MODULE_TYPE", "android_app_import",
+ 				info.PrimaryInfo.EntryMap["LOCAL_SOONG_MODULE_TYPE"][0])
+ 		}
+diff --git a/java/builder.go b/java/builder.go
+index 678650b3b78b16a199cf851dcb056504cf7187be..82fb8b2ee52e6490cb202aa46a7f9495f6259116 100644
+--- a/java/builder.go
++++ b/java/builder.go
+@@ -345,6 +345,8 @@ var (
+ 				// before running jarjar.
+ 				"rm -f ${out} && " +
+ 				"${config.JavaCmd} ${config.JavaVmFlags}" +
++				// Keep JarJar archives on the build output volume.
++				" -Djava.io.tmpdir=$$TMPDIR" +
+ 				// b/146418363 Enable Android specific jarjar transformer to drop compat annotations
+ 				// for newly repackaged classes. Dropping @UnsupportedAppUsage on repackaged classes
+ 				// avoids adding new hiddenapis after jarjar'ing.
+diff --git a/ui/build/ninja.go b/ui/build/ninja.go
+index 3265ac14017804870ee2e356ab8338069ddad10c..c56614248fa4fa172a62221381aa82d3bdfb71a7 100644
+--- a/ui/build/ninja.go
++++ b/ui/build/ninja.go
+@@ -434,6 +434,8 @@ func runNinja(ctx Context, config Config, ninjaArgs []string) {
+ 		}, config.BuildBrokenNinjaUsesEnvVars()...)...)
+ 	}
+ 
++	// Java build actions use the output-scoped temporary directory.
++	cmd.Environment.Set("JAVA_TOOL_OPTIONS", "-Djava.io.tmpdir="+absPath(ctx, config.TempDir()))
+ 	cmd.Environment.Set("DIST_DIR", config.DistDir())
+ 	cmd.Environment.Set("SHELL", "/bin/bash")
+ 	switch config.ninjaCommand {
+diff --git a/ui/build/soong.go b/ui/build/soong.go
+index 2da78f0d5915cebd35af59952fda1873279aa406..de85f155db2b8793c51b5f51a1dae7e8eacc772e 100644
+--- a/ui/build/soong.go
++++ b/ui/build/soong.go
+@@ -324,6 +324,12 @@ func (pb PrimaryBuilderFactory) primaryBuilderInvocation(config Config) bootstra
+ 
+ 	commonArgs = append(commonArgs, "-l", filepath.Join(pb.config.FileListDir(), "Android.bp.list"))
+ 	invocationEnv := make(map[string]string)
++	// The generated bootstrap rule clears the environment before launching Go.
++	for _, name := range []string{"GOMEMLIMIT", "GOGC"} {
++		if value := os.Getenv(name); value != "" {
++			invocationEnv[name] = value
++		}
++	}
+ 	if pb.debugPort != "" {
+ 		//debug mode
+ 		commonArgs = append(commonArgs, "--delve_listen", pb.debugPort,
+@@ -928,6 +934,11 @@ func runSoong(ctx Context, config Config, enforceNoSoongOutput bool) {
+ 
+ 			// if PATH was completely unset, the shell would set a default one, which
+ 			// we don't want to use, so set a placeholder value instead.
++			for _, name := range []string{"GOMEMLIMIT", "GOGC"} {
++				if value, ok := config.Environment().Get(name); ok {
++					ninjaEnv.Set(name, value)
++				}
++			}
+ 			ninjaEnv.Set("PATH", "path_disabled")
+ 			SetupLitePath(ctx, config, "")
+ 

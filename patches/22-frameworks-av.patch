@@ -1,0 +1,40 @@
+diff --git a/services/audiopolicy/common/managerdefinitions/src/AudioPolicyConfig.cpp b/services/audiopolicy/common/managerdefinitions/src/AudioPolicyConfig.cpp
+index 0053bf29f1ca4a64acad104a27386308c0f6cc2f..6ef64d6ef6d0039cb6220af9267342cad32a3957 100644
+--- a/services/audiopolicy/common/managerdefinitions/src/AudioPolicyConfig.cpp
++++ b/services/audiopolicy/common/managerdefinitions/src/AudioPolicyConfig.cpp
+@@ -204,8 +204,18 @@ sp<const AudioPolicyConfig> AudioPolicyConfig::loadFromApmAidlConfigWithFallback
+ // static
+ sp<const AudioPolicyConfig> AudioPolicyConfig::loadFromApmXmlConfigWithFallback(
+         const std::string& xmlFilePath) {
+-    const std::string filePath =
+-            xmlFilePath.empty() ? audio_get_audio_policy_config_file() : xmlFilePath;
++    std::string filePath = xmlFilePath;
++    if (filePath.empty() && android::base::GetBoolProperty(
++            "ro.purepixel.audio_policy.product_override", false)) {
++        static constexpr char kProductAudioPolicy[] =
++                "/product/etc/audio_policy_configuration_a2dp_offload_disabled.xml";
++        if (access(kProductAudioPolicy, R_OK) == 0) {
++            filePath = kProductAudioPolicy;
++        }
++    }
++    if (filePath.empty()) {
++        filePath = audio_get_audio_policy_config_file();
++    }
+     auto config = sp<AudioPolicyConfig>::make();
+     if (status_t status = config->loadFromXml(filePath, false /*forVts*/); status == NO_ERROR) {
+         return config;
+diff --git a/services/audiopolicy/managerdefault/AudioPolicyManager.cpp b/services/audiopolicy/managerdefault/AudioPolicyManager.cpp
+index 069e5410e2980808781c04908eb4ed047f468723..3e8f619a7760bf9b8f3969c1cb36c298c9c28da8 100644
+--- a/services/audiopolicy/managerdefault/AudioPolicyManager.cpp
++++ b/services/audiopolicy/managerdefault/AudioPolicyManager.cpp
+@@ -206,6 +206,10 @@ void AudioPolicyManager::addRoutableDeviceToProfiles(const sp<DeviceDescriptor>
+             bool isRoutable = hwModule->getHalVersionMajor() < 3 ? isSupported :
+                 !profile->hasDynamicAudioProfile() ||
+                 !com::android::media::audio::check_route_in_get_audio_mix_port() ||
++                // HIDL has no HAL port ID and needs an open I/O handle for
++                // getAudioMixPort. Match IOProfile::routesToDevice's legacy
++                // behavior here, before any stream exists to query.
++                profile->getHalId() == AUDIO_PORT_HANDLE_NONE ||
+                 mpClientInterface->getAudioMixPort(&devicePort, &mixPort,
+                                                    profile->getHalId()) == OK;
+ 

@@ -1,0 +1,12 @@
+diff --git a/Android.bp b/Android.bp
+index 5a55c845e280af035962273c7511b44505f42e27..80fb8a39e2b0d2ab6b2ca554da20474a549fedcb 100644
+--- a/Android.bp
++++ b/Android.bp
+@@ -67,6 +67,7 @@ cc_library {
+         "//bootable/recovery:__subpackages__",
+         "//cts/tests/tests/simpleperf:__subpackages__",
+         "//device/google/contexthub/util/nanoapp_postprocess:__subpackages__",
++        "//device/lenovo/tb132fu/arch",
+         "//external/bcc/libbpf-tools:__subpackages__",
+         "//external/bpftool:__subpackages__",
+         "//external/bsdiff:__subpackages__",

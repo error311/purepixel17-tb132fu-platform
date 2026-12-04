@@ -1,0 +1,270 @@
+diff --git a/system/audio_bluetooth_hw/Android.bp b/system/audio_bluetooth_hw/Android.bp
+index f84fba2cad0bf561183585972cebe68c713e5d3c..0b7329eb1f2932c29da1aee8201a707ffad41f26 100644
+--- a/system/audio_bluetooth_hw/Android.bp
++++ b/system/audio_bluetooth_hw/Android.bp
+@@ -58,6 +58,45 @@ cc_library_shared {
+     ],
+ }
+ 
++// TB132FU's frozen MediaTek bridge links the private MediaTek session registry
++// while its provider implementation publishes sessions through the standard
++// AOSP registry. Build the standard bridge as a system-owned variant so the
++// native product can select it without modifying the retained vendor image.
++cc_library_shared {
++    name: "audio.bluetooth.purepixel",
++    defaults: ["audio_bluetooth_hw_defaults"],
++    cflags: ["-DTB132FU_BLUETOOTH_HIDL_ONLY"],
++    compile_multilib: "both",
++    relative_install_path: "hw",
++    // audioserver loads this module through Lenovo's Android 11 vendor
++    // namespace. Keep that namespace's single libc++ runtime and supply only
++    // the one newer diagnostic symbol referenced by Android 17 code. Linking
++    // the complete static runtime here creates duplicate iostream state in the
++    // MediaTek audio HAL and crashes its first Bluetooth output stream.
++    stl: "libc++",
++    srcs: [
++        "audio_bluetooth_hw.cc",
++        "device_port_proxy_hidl.cc",
++        "stream_apis.cc",
++        "tb132fu_libcpp_compat.cc",
++        "utils.cc",
++    ],
++    header_libs: ["libhardware_headers"],
++    shared_libs: [
++        "libaudioutils",
++        "libbase",
++        "libcutils",
++        "libfmq",
++        "liblog",
++        "libutils",
++        // HIDL dependencies
++        "android.hardware.bluetooth.audio@2.0",
++        "android.hardware.bluetooth.audio@2.1",
++        "libbluetooth_audio_session",
++        "libhidlbase",
++    ],
++}
++
+ cc_test {
+     name: "audio_bluetooth_hw_test",
+     test_suites: ["general-tests"],
+diff --git a/system/audio_bluetooth_hw/device_port_proxy.h b/system/audio_bluetooth_hw/device_port_proxy.h
+index 5fc7b6fadad26061e43433636cbf1fcf714c791c..b5af09289d5872ae4ff5fc2536847d13f9ba9ff4 100644
+--- a/system/audio_bluetooth_hw/device_port_proxy.h
++++ b/system/audio_bluetooth_hw/device_port_proxy.h
+@@ -16,10 +16,12 @@
+ 
+ #pragma once
+ 
++#if !defined(TB132FU_BLUETOOTH_HIDL_ONLY)
+ #include <aidl/android/hardware/audio/common/SinkMetadata.h>
+ #include <aidl/android/hardware/audio/common/SourceMetadata.h>
+ #include <aidl/android/hardware/bluetooth/audio/BluetoothAudioStatus.h>
+ #include <aidl/android/hardware/bluetooth/audio/SessionType.h>
++#endif
+ #include <hardware/audio.h>
+ 
+ #include <condition_variable>
+@@ -124,6 +126,7 @@ public:
+   }
+ };
+ 
++#if !defined(TB132FU_BLUETOOTH_HIDL_ONLY)
+ namespace aidl {
+ 
+ using ::aidl::android::hardware::bluetooth::audio::BluetoothAudioStatus;
+@@ -225,6 +228,7 @@ public:
+ };
+ 
+ }  // namespace aidl
++#endif
+ }  // namespace audio
+ }  // namespace bluetooth
+ }  // namespace android
+diff --git a/system/audio_bluetooth_hw/stream_apis.cc b/system/audio_bluetooth_hw/stream_apis.cc
+index 854e6e27592ca783ce6a366633696127f4b81518..db45467537208485f7a76ed3084e5d357235fa2f 100644
+--- a/system/audio_bluetooth_hw/stream_apis.cc
++++ b/system/audio_bluetooth_hw/stream_apis.cc
+@@ -27,7 +27,9 @@
+ 
+ #include <memory>
+ 
++#if !defined(TB132FU_BLUETOOTH_HIDL_ONLY)
+ #include "BluetoothAudioSession.h"
++#endif
+ #include "stream_apis.h"
+ #include "utils.h"
+ 
+@@ -688,11 +690,14 @@ static void out_update_source_metadata_v7(struct audio_stream_out* stream,
+     static_cast<::android::bluetooth::audio::hidl::BluetoothAudioPortHidl*>(
+             out->bluetooth_output_.get())
+             ->UpdateTracksMetadata(&source_metadata);
+-  } else {
++  }
++#if !defined(TB132FU_BLUETOOTH_HIDL_ONLY)
++  else {
+     static_cast<::android::bluetooth::audio::aidl::BluetoothAudioPortAidl*>(
+             out->bluetooth_output_.get())
+             ->UpdateSourceMetadata(source_metadata_v7);
+   }
++#endif
+ }
+ 
+ static int out_set_latency_mode(struct audio_stream_out* stream, audio_latency_mode_t mode) {
+@@ -734,6 +739,11 @@ int adev_open_output_stream(struct audio_hw_device* dev, audio_io_handle_t /*han
+                             const char* address __unused) {
+   *stream_out = nullptr;
+   auto out = std::make_unique<BluetoothStreamOut>();
++#if defined(TB132FU_BLUETOOTH_HIDL_ONLY)
++  out->bluetooth_output_ =
++          std::make_unique<::android::bluetooth::audio::hidl::BluetoothAudioPortHidlOut>();
++  out->is_aidl = false;
++#else
+   if (::aidl::android::hardware::bluetooth::audio::BluetoothAudioSession::IsAidlAvailable()) {
+     out->bluetooth_output_ =
+             std::make_unique<::android::bluetooth::audio::aidl::BluetoothAudioPortAidlOut>();
+@@ -743,6 +753,7 @@ int adev_open_output_stream(struct audio_hw_device* dev, audio_io_handle_t /*han
+             std::make_unique<::android::bluetooth::audio::hidl::BluetoothAudioPortHidlOut>();
+     out->is_aidl = false;
+   }
++#endif
+   if (!out->bluetooth_output_->SetUp(devices)) {
+     out->bluetooth_output_ = nullptr;
+     LOG(ERROR) << __func__ << ": cannot init HAL";
+@@ -1209,9 +1220,11 @@ static void in_update_sink_metadata_v7(struct audio_stream_in* stream,
+     LOG(WARNING) << __func__ << " is only supported in AIDL but using HIDL now!";
+     return;
+   }
++#if !defined(TB132FU_BLUETOOTH_HIDL_ONLY)
+   static_cast<::android::bluetooth::audio::aidl::BluetoothAudioPortAidl*>(
+           in->bluetooth_input_.get())
+           ->UpdateSinkMetadata(sink_metadata);
++#endif
+ }
+ 
+ int adev_open_input_stream(struct audio_hw_device* /*dev*/, audio_io_handle_t /*handle*/,
+@@ -1220,6 +1233,11 @@ int adev_open_input_stream(struct audio_hw_device* /*dev*/, audio_io_handle_t /*
+                            const char* address __unused, audio_source_t source __unused) {
+   *stream_in = nullptr;
+   auto in = std::make_unique<BluetoothStreamIn>();
++#if defined(TB132FU_BLUETOOTH_HIDL_ONLY)
++  in->bluetooth_input_ =
++          std::make_unique<::android::bluetooth::audio::hidl::BluetoothAudioPortHidlIn>();
++  in->is_aidl = false;
++#else
+   if (::aidl::android::hardware::bluetooth::audio::BluetoothAudioSession::IsAidlAvailable()) {
+     in->bluetooth_input_ =
+             std::make_unique<::android::bluetooth::audio::aidl::BluetoothAudioPortAidlIn>();
+@@ -1229,6 +1247,7 @@ int adev_open_input_stream(struct audio_hw_device* /*dev*/, audio_io_handle_t /*
+             std::make_unique<::android::bluetooth::audio::hidl::BluetoothAudioPortHidlIn>();
+     in->is_aidl = false;
+   }
++#endif
+   if (!in->bluetooth_input_->SetUp(devices)) {
+     in->bluetooth_input_ = nullptr;
+     LOG(ERROR) << __func__ << ": cannot init HAL";
+diff --git a/system/audio_bluetooth_hw/tb132fu_libcpp_compat.cc b/system/audio_bluetooth_hw/tb132fu_libcpp_compat.cc
+new file mode 100644
+index 0000000000000000000000000000000000000000..e6f461bcca23a8ac49b29907f0a4429ced42524a
+--- /dev/null
++++ b/system/audio_bluetooth_hw/tb132fu_libcpp_compat.cc
+@@ -0,0 +1,41 @@
++/*
++ * Copyright (C) 2026 The Android Open Source Project
++ * SPDX-License-Identifier: Apache-2.0
++ */
++
++#include <android/log.h>
++#include <__functional/hash.h>
++#include <stddef.h>
++#include <stdarg.h>
++#include <stdlib.h>
++
++// Android 17's libc++ headers can emit these calls, but the retained TB132FU
++// VNDK31 libc++.so predates them. Define only the missing ABI symbols in the
++// bridge instead of embedding a second C++ runtime in MediaTek audioserver.
++extern "C" void tb132fu_libcpp_verbose_abort(const char* format, ...)
++        __asm__("_ZNSt3__122__libcpp_verbose_abortEPKcz");
++
++extern "C" __attribute__((noreturn)) void tb132fu_libcpp_verbose_abort(
++        const char* format, ...) {
++    va_list arguments;
++    va_start(arguments, format);
++    __android_log_vprint(ANDROID_LOG_FATAL, "PurePixelBluetooth", format, arguments);
++    va_end(arguments);
++    abort();
++}
++
++// Keep the hash result byte-for-byte compatible with the current libc++
++// implementation. This matters because the Bluetooth bridge's unordered
++// containers can be populated and queried by code compiled in different DSOs.
++// size_t has a different Itanium ABI suffix on arm and arm64.
++#if defined(__LP64__)
++extern "C" size_t tb132fu_libcpp_hash_memory(const void* data, size_t size) noexcept
++        __asm__("_ZNSt3__113__hash_memoryEPKvm");
++#else
++extern "C" size_t tb132fu_libcpp_hash_memory(const void* data, size_t size) noexcept
++        __asm__("_ZNSt3__113__hash_memoryEPKvj");
++#endif
++
++extern "C" size_t tb132fu_libcpp_hash_memory(const void* data, size_t size) noexcept {
++    return std::__murmur2_or_cityhash<size_t>()(data, size);
++}
+diff --git a/system/gd/hci/hci_layer.cc b/system/gd/hci/hci_layer.cc
+index 039b8310c36970328b2b6263ec70fcc7ed48e882..f4b4a9fb1c6613ca77165b1650f77fd6ff11852c 100644
+--- a/system/gd/hci/hci_layer.cc
++++ b/system/gd/hci/hci_layer.cc
+@@ -302,8 +302,15 @@ struct HciLayer::impl {
+       common::StopWatch::DumpStopWatchLog();
+       return;
+     }
+-    log::assert_that(waiting_command_ == op_code, "Waiting for {}, got {}",
+-                     OpCodeText(waiting_command_), OpCodeText(op_code));
++    if (waiting_command_ != op_code) {
++      // Some controllers can deliver a stale Command Complete after the next command has
++      // already been sent. Keep waiting for the outstanding command instead of aborting the
++      // Bluetooth process. The matching response or the existing HCI timeout will resolve the
++      // queue without invoking a callback for the stale event.
++      log::warn("Ignoring unexpected {} response while waiting for {} (got {})", logging_id,
++                OpCodeText(waiting_command_), OpCodeText(op_code));
++      return;
++    }
+ 
+     bool is_vendor_specific = (static_cast<int>(op_code) & (0x3f << 10)) == (0x3f << 10);
+     using WaitingFor = CommandQueueEntry::WaitingFor;
+diff --git a/system/gd/hci/hci_layer_unittest.cc b/system/gd/hci/hci_layer_unittest.cc
+index 84b8e60188324e1fdf69ac01486f1a0211977660..8c1807fc3a7087240a3e456c3c671b3cf17c3ee3 100644
+--- a/system/gd/hci/hci_layer_unittest.cc
++++ b/system/gd/hci/hci_layer_unittest.cc
+@@ -733,5 +733,31 @@ TEST_F(HciLayerTest, TestGetControllerErrorTypeFromStatus) {
+   EXPECT_EQ(bluetooth::metrics::GetControllerErrorTypeFromStatus(0xFF), 7);
+ }
+ 
++TEST_F(HciLayerTest, stale_command_response_is_ignored_while_waiting_for_current_command) {
++  std::promise<OpCode> callback_promise;
++  auto callback_future = callback_promise.get_future();
++
++  FailIfResetNotSent();
++  hal_->InjectEvent(ResetCompleteBuilder::Create(1, ErrorCode::SUCCESS));
++  hci_->EnqueueCommand(
++          ReadClockOffsetBuilder::Create(0x001),
++          client_handler_->BindOnce(
++                  [](std::promise<OpCode> promise, CommandStatusView view) {
++                    ASSERT_TRUE(view.IsValid());
++                    promise.set_value(view.GetCommandOpCode());
++                  },
++                  std::move(callback_promise)));
++
++  hal_->InjectEvent(CommandStatusBuilder::Create(ErrorCode::SUCCESS, 1,
++                                                 OpCode::LE_SET_EXTENDED_SCAN_ENABLE,
++                                                 std::make_unique<RawBuilder>()));
++  sync_handler();
++  ASSERT_EQ(std::future_status::timeout, callback_future.wait_for(10ms));
++
++  hal_->InjectEvent(ReadClockOffsetStatusBuilder::Create(ErrorCode::SUCCESS, 1));
++  ASSERT_EQ(std::future_status::ready, callback_future.wait_for(1s));
++  ASSERT_EQ(OpCode::READ_CLOCK_OFFSET, callback_future.get());
++}
++
+ }  // namespace hci
+ }  // namespace bluetooth

@@ -1,0 +1,676 @@
+diff --git a/app/Android.bp b/app/Android.bp
+index 2cbfcf94776bb62a5bc3a5c75ba38a1d9016e488..eb766733ca8c5516c8218c9f09508034a27b559d 100644
+--- a/app/Android.bp
++++ b/app/Android.bp
+@@ -21,6 +21,8 @@ android_app {
+     privapp_allowlist: "org.lineageos.updater.xml",
+     certificate: "platform",
+     system_ext_specific: true,
++    jni_libs: ["libpurepixel_ota_staging"],
++    use_embedded_native_libs: true,
+ 
+     overrides: [
+         "SystemUpdater",
+@@ -93,6 +95,16 @@ android_app {
+     ],
+ }
+ 
++cc_library_shared {
++    name: "libpurepixel_ota_staging",
++    srcs: ["src/main/jni/OtaStaging.cpp"],
++    header_libs: ["jni_headers"],
++    sdk_version: "current",
++    min_sdk_version: "30",
++    stl: "none",
++    system_ext_specific: true,
++}
++
+ prebuilt_etc {
+     name: "default-permissions_org.lineageos.updater",
+     system_ext_specific: true,
+diff --git a/app/src/main/AndroidManifest.xml b/app/src/main/AndroidManifest.xml
+index 1cfa4d1871f4b4bd968401773d9b6a900a634444..aed8cbeeabbda6f92e93410ce059a60346e56149 100644
+--- a/app/src/main/AndroidManifest.xml
++++ b/app/src/main/AndroidManifest.xml
+@@ -5,7 +5,7 @@
+ -->
+ <manifest xmlns:android="http://schemas.android.com/apk/res/android"
+     package="org.lineageos.updater"
+-    android:versionCode="1">
++    android:versionCode="2">
+ 
+     <uses-permission android:name="android.permission.ACCESS_CACHE_FILESYSTEM" />
+     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+diff --git a/app/src/main/java/org/lineageos/updater/UpdateImporter.java b/app/src/main/java/org/lineageos/updater/UpdateImporter.java
+index f63194c48c7433d50f8369c1c3de31c63790ea8f..774f46870c3c2ceff9ec132b872f88c561ab076e 100644
+--- a/app/src/main/java/org/lineageos/updater/UpdateImporter.java
++++ b/app/src/main/java/org/lineageos/updater/UpdateImporter.java
+@@ -15,13 +15,17 @@ import android.util.Log;
+ import org.lineageos.updater.controller.UpdaterController;
+ import org.lineageos.updater.data.Update;
+ import org.lineageos.updater.data.UpdateStatus;
++import org.lineageos.updater.misc.Constants;
+ import org.lineageos.updater.misc.Utils;
+ import org.lineageos.updater.util.OtaMetadataParser;
+ 
+ import java.io.File;
+-import java.io.FileInputStream;
+ import java.io.FileOutputStream;
+ import java.io.IOException;
++import java.io.InterruptedIOException;
++import java.nio.file.Files;
++import java.nio.file.StandardCopyOption;
++import java.security.GeneralSecurityException;
+ 
+ public class UpdateImporter {
+     private static final int REQUEST_PICK = 9061;
+@@ -39,10 +43,9 @@ public class UpdateImporter {
+         this.callbacks = callbacks;
+     }
+ 
+-    public void stopImport() {
++    public synchronized void stopImport() {
+         if (workingThread != null && workingThread.isAlive()) {
+             workingThread.interrupt();
+-            workingThread = null;
+         }
+     }
+ 
+@@ -61,27 +64,23 @@ public class UpdateImporter {
+         return onPicked(data.getData());
+     }
+ 
+-    @SuppressWarnings("ResultOfMethodCallIgnored")
+-    private boolean onPicked(Uri uri) {
++    private synchronized boolean onPicked(Uri uri) {
++        if (uri == null || workingThread != null) {
++            return false;
++        }
+         callbacks.onImportStarted();
+ 
+         workingThread = new Thread(() -> {
+-            File importedFile = null;
+             try {
+-                importedFile = importFile(uri);
+-                verifyPackage(importedFile);
+-
+-                final Update update = buildLocalUpdate(importedFile);
+-                addUpdate(update);
++                final Update update = importVerifiedUpdate(uri);
+                 activity.runOnUiThread(() -> callbacks.onImportCompleted(update));
+             } catch (Exception e) {
+                 Log.e(TAG, "Failed to import update package", e);
+-                // Do not store invalid update
+-                if (importedFile != null) {
+-                    importedFile.delete();
+-                }
+-
+                 activity.runOnUiThread(() -> callbacks.onImportCompleted(null));
++            } finally {
++                synchronized (UpdateImporter.this) {
++                    workingThread = null;
++                }
+             }
+         });
+         workingThread.start();
+@@ -89,36 +88,46 @@ public class UpdateImporter {
+     }
+ 
+     @SuppressLint("SetWorldReadable")
+-    @SuppressWarnings("ResultOfMethodCallIgnored")
+-    private File importFile(Uri uri) throws IOException {
+-        final ParcelFileDescriptor parcelDescriptor = activity.getContentResolver()
+-                .openFileDescriptor(uri, "r");
+-        if (parcelDescriptor == null) {
+-            throw new IOException("Failed to obtain fileDescriptor");
+-        }
+-
+-        final FileInputStream iStream = new FileInputStream(parcelDescriptor
+-                .getFileDescriptor());
++    private Update importVerifiedUpdate(Uri uri) throws IOException, GeneralSecurityException {
+         final File downloadDir = Utils.getDownloadPath(activity);
+         final File outFile = new File(downloadDir, FILE_NAME);
+-        if (outFile.exists()) {
+-            outFile.delete();
+-        }
+-        final FileOutputStream oStream = new FileOutputStream(outFile);
+-
+-        int read;
+-        final byte[] buffer = new byte[4096];
+-        while ((read = iStream.read(buffer)) > 0) {
+-            oStream.write(buffer, 0, read);
++        final File partial = File.createTempFile("local-ota-", Constants.UNCRYPT_FILE_EXT,
++                downloadDir);
++        try {
++            final ParcelFileDescriptor descriptor =
++                    activity.getContentResolver().openFileDescriptor(uri, "r");
++            if (descriptor == null) {
++                throw new IOException("Could not open the selected OTA");
++            }
++            try (ParcelFileDescriptor.AutoCloseInputStream in =
++                         new ParcelFileDescriptor.AutoCloseInputStream(descriptor);
++                 FileOutputStream out = new FileOutputStream(partial)) {
++                byte[] buffer = new byte[128 * 1024];
++                int count;
++                while ((count = in.read(buffer)) != -1) {
++                    if (Thread.currentThread().isInterrupted()) {
++                        throw new InterruptedIOException("Local OTA import was interrupted");
++                    }
++                    out.write(buffer, 0, count);
++                }
++                out.getFD().sync();
++            }
++            android.os.RecoverySystem.verifyPackage(partial, null, null);
++            Update update = buildLocalUpdate(partial).withFile(outFile);
++            UpdaterController controller = UpdaterController.getInstance(activity);
++            if (Thread.currentThread().isInterrupted() || controller.isInstallingUpdate()) {
++                throw new InterruptedIOException("Cannot replace the local OTA during installation");
++            }
++            Files.move(partial.toPath(), outFile.toPath(),
++                    StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
++            outFile.setReadable(true, false);
++            controller.addLocalUpdate(update);
++            return update;
++        } finally {
++            if (partial.exists() && !partial.delete()) {
++                Log.w(TAG, "Could not remove the incomplete local OTA");
++            }
+         }
+-        oStream.flush();
+-        oStream.close();
+-        iStream.close();
+-        parcelDescriptor.close();
+-
+-        outFile.setReadable(true, false);
+-
+-        return outFile;
+     }
+ 
+     private Update buildLocalUpdate(File file) throws IOException {
+@@ -136,25 +145,6 @@ public class UpdateImporter {
+             .build();
+     }
+ 
+-    @SuppressWarnings("ResultOfMethodCallIgnored")
+-    private void verifyPackage(File file) throws Exception {
+-        try {
+-            android.os.RecoverySystem.verifyPackage(file, null, null);
+-        } catch (Exception e) {
+-            if (file.exists()) {
+-                file.delete();
+-                throw new Exception("Verification failed, file has been deleted");
+-            } else {
+-                throw e;
+-            }
+-        }
+-    }
+-
+-    private void addUpdate(Update update) {
+-        UpdaterController controller = UpdaterController.getInstance(activity);
+-        controller.addLocalUpdate(update);
+-    }
+-
+     public interface Callbacks {
+         void onImportStarted();
+ 
+diff --git a/app/src/main/java/org/lineageos/updater/controller/UpdateInstaller.java b/app/src/main/java/org/lineageos/updater/controller/UpdateInstaller.java
+index f51a0cd2082ace4d56f8969354e764bd5613b8e8..68082f9f07fa69996b5a561ed314525f3d4389e5 100644
+--- a/app/src/main/java/org/lineageos/updater/controller/UpdateInstaller.java
++++ b/app/src/main/java/org/lineageos/updater/controller/UpdateInstaller.java
+@@ -23,6 +23,7 @@ import org.lineageos.updater.misc.Utils;
+ 
+ import java.io.File;
+ import java.io.IOException;
++import java.security.GeneralSecurityException;
+ import java.nio.file.attribute.PosixFilePermission;
+ import java.nio.file.Files;
+ import java.util.HashSet;
+@@ -38,7 +39,7 @@ class UpdateInstaller {
+     private static final String RECOVERY_BLOCK_MAP = "/cache/ota/purepixel/block.map";
+ 
+     private static UpdateInstaller sInstance = null;
+-    private static String sInstallingUpdate = null;
++    private static volatile String sInstallingUpdate = null;
+ 
+     private Thread mPrepareUpdateThread;
+     private volatile boolean mCanCancel;
+@@ -75,6 +76,11 @@ class UpdateInstaller {
+ 
+         Update update = mUpdaterController.getUpdate(downloadId);
+         SharedPreferences preferences = PreferenceManager.getDefaultSharedPreferences(mContext);
++        if (preferences.contains(Constants.PREF_NEEDS_REBOOT_ID)) {
++            Log.e(TAG, "A previous recovery request must be resolved before preparing another OTA");
++            failInstall(downloadId);
++            return;
++        }
+         long buildTimestamp = DeviceInfoUtils.getBuildDateTimestamp();
+         long lastBuildTimestamp = preferences.getLong(Constants.PREF_INSTALL_OLD_TIMESTAMP,
+                 buildTimestamp);
+@@ -97,7 +103,14 @@ class UpdateInstaller {
+     }
+ 
+     private void installPackage(File update, String downloadId) {
++        SharedPreferences preferences =
++                PreferenceManager.getDefaultSharedPreferences(mContext);
++        IRecoverySystem recovery = null;
++        boolean recoveryRequestAttempted = false;
+         try {
++            // Authenticate the exact copy that will be handed to Recovery.
++            // Uncrypt modifies its underlying blocks, so do this beforehand.
++            android.os.RecoverySystem.verifyPackage(update, null, null);
+             // Prepare the recovery block map while Android and /data are fully
+             // available. Relying on ShutdownThread to run uncrypt during the
+             // reboot leaves cacheless non-A/B devices vulnerable to entering
+@@ -108,8 +121,12 @@ class UpdateInstaller {
+             // Persist the cleanup identifier before setting the BCB. A
+             // successful recovery install reboots straight back to Android,
+             // where UpdaterReceiver removes the downloaded package.
+-            SharedPreferences preferences =
+-                    PreferenceManager.getDefaultSharedPreferences(mContext);
++            recovery = IRecoverySystem.Stub.asInterface(
++                    ServiceManager.getService(Context.RECOVERY_SERVICE));
++            PowerManager power = mContext.getSystemService(PowerManager.class);
++            if (recovery == null || power == null) {
++                throw new IOException("Recovery or power service unavailable");
++            }
+             if (!preferences.edit()
+                     .putString(Constants.PREF_NEEDS_REBOOT_ID, downloadId)
+                     .commit()) {
+@@ -121,34 +138,51 @@ class UpdateInstaller {
+             // cache-visible path after uncrypt has completed successfully.
+             String command = "--update_package=@" + RECOVERY_BLOCK_MAP + "\n"
+                     + "--locale=" + Locale.getDefault().toLanguageTag() + "\n";
+-            IRecoverySystem recovery = IRecoverySystem.Stub.asInterface(
+-                    ServiceManager.getService(Context.RECOVERY_SERVICE));
+-            if (recovery == null || !recovery.setupBcb(command)) {
+-                preferences.edit().remove(Constants.PREF_NEEDS_REBOOT_ID).apply();
++            recoveryRequestAttempted = true;
++            if (!recovery.setupBcb(command)) {
+                 throw new IOException("Setup BCB failed");
+             }
+ 
+-            PowerManager power = mContext.getSystemService(PowerManager.class);
+-            if (power == null) {
+-                recovery.clearBcb();
+-                preferences.edit().remove(Constants.PREF_NEEDS_REBOOT_ID).apply();
+-                throw new IOException("Power manager unavailable");
+-            }
+             // The recovery-update reason uses the same recovery boot target,
+             // but shows the accurate system-update shutdown UI instead of the
+             // factory-reset warning reserved for a generic recovery reboot.
+             power.reboot(PowerManager.REBOOT_RECOVERY_UPDATE);
+             throw new IOException("Reboot failed");
+-        } catch (RemoteException e) {
+-            Log.e(TAG, "Could not prepare recovery update", e);
+-            mUpdaterController.setUpdate(downloadId, mUpdaterController.getUpdate(downloadId)
+-                    .withStatus(UpdateStatus.INSTALLATION_FAILED));
+-            mUpdaterController.notifyUpdateChange(downloadId);
+-        } catch (IOException e) {
++        } catch (IOException | GeneralSecurityException | RemoteException | RuntimeException e) {
+             Log.e(TAG, "Could not install update", e);
+-            mUpdaterController.setUpdate(downloadId, mUpdaterController.getUpdate(downloadId)
+-                    .withStatus(UpdateStatus.INSTALLATION_FAILED));
+-            mUpdaterController.notifyUpdateChange(downloadId);
++            if (!recoveryRequestAttempted || clearRecoveryRequest(recovery)) {
++                preferences.edit().remove(Constants.PREF_NEEDS_REBOOT_ID).apply();
++                if (update.getName().endsWith(Constants.UNCRYPT_FILE_EXT)) {
++                    deleteRecoveryCopy(update);
++                }
++            }
++            // Keep the copy and the pending marker when Recovery may still need
++            // its block map. A retry must not replace the mapped inode.
++            failInstall(downloadId);
++        }
++    }
++
++    private static boolean clearRecoveryRequest(IRecoverySystem recovery) {
++        try {
++            if (recovery.clearBcb()) {
++                return true;
++            }
++            Log.e(TAG, "Could not clear the pending recovery request");
++        } catch (RemoteException | RuntimeException e) {
++            Log.e(TAG, "Could not clear the pending recovery request", e);
++        }
++        return false;
++    }
++
++    private void failInstall(String downloadId) {
++        mUpdaterController.setUpdate(downloadId, mUpdaterController.getUpdate(downloadId)
++                .withStatus(UpdateStatus.INSTALLATION_FAILED));
++        mUpdaterController.notifyUpdateChange(downloadId);
++    }
++
++    private static void deleteRecoveryCopy(File file) {
++        if (!file.delete() && file.exists()) {
++            Log.w(TAG, "Could not remove the recovery staging copy");
+         }
+     }
+ 
+@@ -160,8 +194,9 @@ class UpdateInstaller {
+             @Override
+             public void run() {
+                 try {
+-                    mCanCancel = true;
+-                    FileUtils.copyFile(update.getFile(), uncryptFile);
++                    String id = update.getDownloadId();
++                    FileUtils.stageForRecovery(update.getFile(), uncryptFile, update.getFileSize(),
++                            Update.LOCAL_ID.equals(id) ? null : id);
+                     try {
+                         Set<PosixFilePermission> perms = new HashSet<>();
+                         perms.add(PosixFilePermission.OWNER_READ);
+@@ -171,22 +206,25 @@ class UpdateInstaller {
+                         Files.setPosixFilePermissions(uncryptFile.toPath(), perms);
+                     } catch (IOException exception) {}
+ 
+-                    mCanCancel = false;
+-                    if (mPrepareUpdateThread.isInterrupted()) {
+-                        mUpdaterController.setUpdate(update.getDownloadId(), mUpdaterController.getUpdate(update.getDownloadId()).toBuilder()
+-                                .setStatus(UpdateStatus.INSTALLATION_CANCELLED)
+-                                .setInstallProgress(0).build());
+-                        //noinspection ResultOfMethodCallIgnored
+-                        uncryptFile.delete();
++                    boolean cancelled;
++                    synchronized (UpdateInstaller.this) {
++                        mCanCancel = false;
++                        cancelled = Thread.currentThread().isInterrupted();
++                    }
++                    if (cancelled) {
++                        setPreparationCancelled(update.getDownloadId());
++                        deleteRecoveryCopy(uncryptFile);
+                     } else {
+                         installPackage(uncryptFile, update.getDownloadId());
+                     }
+                 } catch (IOException e) {
+                     Log.e(TAG, "Could not copy update", e);
+-                    //noinspection ResultOfMethodCallIgnored
+-                    uncryptFile.delete();
+-                    mUpdaterController.setUpdate(update.getDownloadId(), mUpdaterController.getUpdate(update.getDownloadId())
+-                            .withStatus(UpdateStatus.INSTALLATION_FAILED));
++                    deleteRecoveryCopy(uncryptFile);
++                    if (Thread.currentThread().isInterrupted()) {
++                        setPreparationCancelled(update.getDownloadId());
++                    } else {
++                        failInstall(update.getDownloadId());
++                    }
+                 } finally {
+                     synchronized (UpdateInstaller.this) {
+                         mCanCancel = false;
+@@ -199,13 +237,19 @@ class UpdateInstaller {
+         };
+ 
+         mPrepareUpdateThread = new Thread(copyUpdateRunnable);
+-        mPrepareUpdateThread.start();
+         sInstallingUpdate = update.getDownloadId();
+-        mCanCancel = false;
++        mCanCancel = true;
+ 
+         mUpdaterController.setUpdate(update.getDownloadId(), mUpdaterController.getUpdate(update.getDownloadId())
+                 .withStatus(UpdateStatus.INSTALLING));
+         mUpdaterController.notifyUpdateChange(update.getDownloadId());
++        mPrepareUpdateThread.start();
++    }
++
++    private void setPreparationCancelled(String downloadId) {
++        mUpdaterController.setUpdate(downloadId, mUpdaterController.getUpdate(downloadId).toBuilder()
++                .setStatus(UpdateStatus.INSTALLATION_CANCELLED)
++                .setInstallProgress(0).build());
+     }
+ 
+     public synchronized void cancel() {
+diff --git a/app/src/main/java/org/lineageos/updater/controller/UpdaterController.java b/app/src/main/java/org/lineageos/updater/controller/UpdaterController.java
+index 9b8561236b5cfd99a08d944b20fba2eb124e2a7c..bee62e9e41228bc61ecae02f4ebc66aec75f5228 100644
+--- a/app/src/main/java/org/lineageos/updater/controller/UpdaterController.java
++++ b/app/src/main/java/org/lineageos/updater/controller/UpdaterController.java
+@@ -19,11 +19,11 @@ import org.lineageos.updater.data.source.local.UpdatesLocalDataSource;
+ import org.lineageos.updater.data.source.local.UpdatesDatabase;
+ import org.lineageos.updater.download.DownloadClient;
+ import org.lineageos.updater.misc.Utils;
++import org.lineageos.updater.util.FileUtils;
+ 
+ import java.io.File;
+ import java.io.IOException;
+ import java.util.ArrayList;
+-import java.util.HashSet;
+ import java.util.List;
+ import java.util.Map;
+ import java.util.Set;
+@@ -51,7 +51,7 @@ public class UpdaterController {
+     private final File mDownloadRoot;
+ 
+     private int mActiveDownloads = 0;
+-    private final Set<String> mVerifyingUpdates = new HashSet<>();
++    private final Set<String> mVerifyingUpdates = ConcurrentHashMap.newKeySet();
+ 
+     public static synchronized UpdaterController getInstance(Context context) {
+         if (sUpdaterController == null) {
+@@ -256,11 +256,14 @@ public class UpdaterController {
+     private void verifyUpdateAsync(final String downloadId) {
+         mVerifyingUpdates.add(downloadId);
+         new Thread(() -> {
+-            DownloadEntry entry = mDownloads.get(downloadId);
+-            if (entry != null) {
++            try {
++                DownloadEntry entry = mDownloads.get(downloadId);
++                if (entry == null) {
++                    return;
++                }
+                 Update update = entry.mUpdate;
+                 File file = update.getFile();
+-                if (file.exists() && verifyPackage(file)) {
++                if (file != null && file.exists() && verifyPackage(file, update.getFileSize(), downloadId)) {
+                     file.setReadable(true, false);
+                     synchronized (entry) {
+                         entry.mUpdate = entry.mUpdate.withStatus(UpdateStatus.VERIFIED);
+@@ -275,14 +278,19 @@ public class UpdaterController {
+                                 .build();
+                     }
+                 }
++            } finally {
+                 mVerifyingUpdates.remove(downloadId);
+                 notifyUpdateChange(downloadId);
+             }
+         }).start();
+     }
+ 
+-    private boolean verifyPackage(File file) {
++    private boolean verifyPackage(File file, long expectedSize, String expectedSha256) {
+         try {
++            if (file.length() != expectedSize
++                    || !FileUtils.sha256(file).equalsIgnoreCase(expectedSha256)) {
++                throw new IOException("Downloaded OTA differs from the feed size or SHA-256");
++            }
+             android.os.RecoverySystem.verifyPackage(file, null, null);
+             Log.e(TAG, "Verification successful");
+             return true;
+diff --git a/app/src/main/java/org/lineageos/updater/util/FileUtils.kt b/app/src/main/java/org/lineageos/updater/util/FileUtils.kt
+index 2964a64adb8976fa8537cd22a8583a6f13a6dee4..b2aab70075d82ca167d90f7eb17ddba93f42a118 100644
+--- a/app/src/main/java/org/lineageos/updater/util/FileUtils.kt
++++ b/app/src/main/java/org/lineageos/updater/util/FileUtils.kt
+@@ -7,34 +7,118 @@ package org.lineageos.updater.util
+ 
+ import android.content.ContentResolver
+ import android.net.Uri
++import android.os.FileUtils as OsFileUtils
+ import android.provider.OpenableColumns
++import android.system.ErrnoException
++import android.system.Os
++import android.system.OsConstants
+ import android.util.Log
++import org.lineageos.updater.misc.Constants
+ import java.io.File
+ import java.io.FileInputStream
+ import java.io.FileOutputStream
+ import java.io.IOException
+-import android.os.FileUtils as OsFileUtils
++import java.io.InterruptedIOException
++import java.io.OutputStream
++import java.nio.file.Files
++import java.nio.file.StandardCopyOption
++import java.security.DigestInputStream
++import java.security.MessageDigest
++import java.util.HexFormat
+ 
+ object FileUtils {
+ 
+     private const val TAG = "FileUtils"
+ 
+-    /**
+-     * Copies a local file and removes the incomplete destination if the copy fails.
+-     */
++    private external fun prepareF2fsStaging(fd: Int, length: Long): Int
++
+     @JvmStatic
+     @Throws(IOException::class)
+-    fun copyFile(sourceFile: File, destFile: File) {
++    fun sha256(file: File): String {
++        val digest = MessageDigest.getInstance("SHA-256")
++        DigestInputStream(FileInputStream(file), digest).use {
++            copyInterruptibly(it, OutputStream.nullOutputStream())
++        }
++        return HexFormat.of().formatHex(digest.digest())
++    }
++
++    private fun copyInterruptibly(input: DigestInputStream, output: OutputStream): Long {
++        val buffer = ByteArray(128 * 1024)
++        var total = 0L
++        while (!Thread.currentThread().isInterrupted) {
++            val count = input.read(buffer)
++            if (count < 0) return total
++            output.write(buffer, 0, count)
++            total += count
++        }
++        throw InterruptedIOException("OTA staging was interrupted")
++    }
++
++    private fun syncDirectory(directory: File) {
+         try {
+-            FileInputStream(sourceFile).use { input ->
+-                FileOutputStream(destFile).use { output ->
+-                    OsFileUtils.copy(input, output)
++            val fd = Os.open(directory.absolutePath, OsConstants.O_RDONLY or OsConstants.O_CLOEXEC, 0)
++            try {
++                if (!OsConstants.S_ISDIR(Os.fstat(fd).st_mode)) {
++                    throw IOException("OTA staging parent is not a directory")
+                 }
++                Os.fsync(fd)
++            } finally {
++                Os.close(fd)
++            }
++        } catch (e: ErrnoException) {
++            throw IOException("Could not sync the OTA staging directory", e)
++        }
++    }
++
++    /** Publishes a staging copy after pinning and allocating its F2FS blocks before writing. */
++    @JvmStatic
++    @Throws(IOException::class)
++    fun stageForRecovery(sourceFile: File, destFile: File, expectedSize: Long, expectedHash: String?) {
++        val parent = destFile.absoluteFile.parentFile ?: throw IOException("Missing staging directory")
++        if (expectedSize <= 0 || sourceFile.length() != expectedSize) {
++            throw IOException("Invalid OTA package length")
++        }
++        try {
++            System.loadLibrary("purepixel_ota_staging")
++        } catch (e: UnsatisfiedLinkError) {
++            throw IOException("Could not load OTA staging support", e)
++        }
++        // A retry must pin a fresh inode. Retire an abandoned partial copy from
++        // the same update before creating its replacement.
++        val stagingFile = File(destFile.absolutePath + ".partial" + Constants.UNCRYPT_FILE_EXT)
++        Files.deleteIfExists(stagingFile.toPath())
++        if (parent.usableSpace < expectedSize) {
++            throw IOException("Insufficient free space for the OTA staging copy")
++        }
++        Files.createFile(stagingFile.toPath())
++        try {
++            val digest = MessageDigest.getInstance("SHA-256")
++            DigestInputStream(FileInputStream(sourceFile), digest).use { input ->
++                FileOutputStream(stagingFile).use { output ->
++                    val error = prepareF2fsStaging(output.fd.`getInt$`(), expectedSize)
++                    if (error != 0) {
++                        throw IOException("Could not pin and preallocate the OTA staging file",
++                            ErrnoException("F2FS OTA staging", error))
++                    }
++                    if (copyInterruptibly(input, output) != expectedSize) {
++                        throw IOException("Incomplete OTA staging copy")
++                    }
++                    output.fd.sync()
++                }
++            }
++            val sourceHash = HexFormat.of().formatHex(digest.digest())
++            if ((expectedHash != null && !sourceHash.equals(expectedHash, ignoreCase = true))
++                    || sha256(stagingFile) != sourceHash) {
++                throw IOException("OTA staging SHA-256 mismatch")
++            }
++            Files.move(stagingFile.toPath(), destFile.toPath(),
++                StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING)
++            syncDirectory(parent)
++            Log.i(TAG, "Staged and SHA-256 verified OTA recovery copy ($expectedSize bytes)")
++        } finally {
++            if (stagingFile.exists() && !stagingFile.delete()) {
++                Log.w(TAG, "Could not remove the incomplete OTA staging file")
+             }
+-        } catch (e: IOException) {
+-            Log.e(TAG, "Could not copy file", e)
+-            destFile.delete()
+-            throw e
+         }
+     }
+ 
+diff --git a/app/src/main/jni/OtaStaging.cpp b/app/src/main/jni/OtaStaging.cpp
+new file mode 100644
+index 0000000000000000000000000000000000000000..8eb93af44a6a64b0f86be6a4675ee9082627b85d
+--- /dev/null
++++ b/app/src/main/jni/OtaStaging.cpp
+@@ -0,0 +1,37 @@
++/*
++ * SPDX-License-Identifier: Apache-2.0
++ */
++
++#include <errno.h>
++#include <fcntl.h>
++#include <jni.h>
++#include <linux/f2fs.h>
++#include <linux/magic.h>
++#include <stdint.h>
++#include <sys/ioctl.h>
++#include <sys/vfs.h>
++#include <unistd.h>
++
++extern "C" JNIEXPORT jint JNICALL Java_org_lineageos_updater_util_FileUtils_prepareF2fsStaging(
++        JNIEnv*, jobject, jint fd, jlong length) {
++    struct statfs filesystem {};
++    if (TEMP_FAILURE_RETRY(fstatfs(fd, &filesystem)) == -1) {
++        return errno;
++    }
++    if (static_cast<uint32_t>(filesystem.f_type) != F2FS_SUPER_MAGIC) {
++        return 0;
++    }
++    if (length <= 0) {
++        return EINVAL;
++    }
++
++    uint32_t pin = 1;
++    if (TEMP_FAILURE_RETRY(ioctl(fd, F2FS_IOC_SET_PIN_FILE, &pin)) == -1) {
++        return errno;
++    }
++    // Pinned writes must overwrite allocated blocks within the logical file length.
++    if (TEMP_FAILURE_RETRY(fallocate64(fd, 0, 0, length)) == -1) {
++        return errno;
++    }
++    return 0;
++}
+diff --git a/app/src/main/res/values/strings.xml b/app/src/main/res/values/strings.xml
+index 4e53b25c45644a26e08babe94eb0917719f55856..ccdad1f2326efb20230aef619b2f037f17a10396 100644
+--- a/app/src/main/res/values/strings.xml
++++ b/app/src/main/res/values/strings.xml
+@@ -24,7 +24,7 @@
+           {type} - Build type
+           {incr} - Incremental version
+     -->
+-    <string name="updater_server_url" translatable="false">https://sourceforge.net/projects/purepixel17-tb132fu/files/ota/{device}.json/download</string>
++    <string name="updater_server_url" translatable="false">https://sourceforge.net/projects/purepixel17-tb132fu/files/ota/tb132fu-v2.json/download</string>
+ 
+     <string name="verification_failed_notification">Verification failed</string>
+     <string name="verifying_download_notification">Verifying update</string>

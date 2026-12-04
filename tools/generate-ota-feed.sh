@@ -74,17 +74,23 @@ case "$ota_type" in
         ;;
 esac
 spl_pattern='^2026-08-[0-9][0-9]$'
-if [[ "$build" == PurePixel17.TB132FU.R7 ]]; then
+version=17
+if [[ "$build" == PurePixel17.TB132FU.R7 || "$build" == PurePixel17.2.TB132FU.R8 ]]; then
     [[ "$ota_type" == BLOCK ]] || {
-        printf 'Pure Pixel R7/K1 requires a classic BLOCK OTA.\n' >&2
+        printf 'Pure Pixel R7 and R8 require a classic BLOCK OTA.\n' >&2
         exit 1
     }
     spl_pattern='^2026-11-01$'
+    if [[ "$build" == PurePixel17.2.TB132FU.R8 ]]; then
+        spl_pattern='^2026-12-01$'
+        version=17.2
+    fi
 fi
 
-# R7's signed metadata uses the Lenovo device name. The updater continues
-# to fetch the existing lowercase feed name via ro.updater.next_device.
-[[ "$device" == tb132fu || ( "$build" == PurePixel17.TB132FU.R7 && "$device" == TB132FU ) ]] || {
+# Signed R7 and R8 metadata uses the fitted Lenovo device name.
+[[ "$device" == tb132fu ||
+    ( "$device" == TB132FU &&
+      ( "$build" == PurePixel17.TB132FU.R7 || "$build" == PurePixel17.2.TB132FU.R8 ) ) ]] || {
     printf 'Refusing OTA for device: %s\n' "${device:-missing}" >&2
     exit 1
 }
@@ -138,6 +144,7 @@ jq -n \
     --arg sha256 "$sha256" \
     --argjson size "$size" \
     --arg url "$download_url" \
+    --arg version "$version" \
     --arg changelog_url "$changelog_url" \
     '[{
       datetime: $datetime,
@@ -153,13 +160,13 @@ jq -n \
         changelog_url: $changelog_url
       } end)],
       type: "stable",
-      version: "17"
+      version: $version
     }]' >"$output"
 
-jq -e '
+jq -e --arg version "$version" '
     length == 1 and
     .[0].type == "stable" and
-    .[0].version == "17" and
+    .[0].version == $version and
     (.[0].files | length == 1)
 ' "$output" >/dev/null
 

@@ -1,0 +1,88 @@
+diff --git a/private/bpfloader.te b/private/bpfloader.te
+index ef333ae83595fd27bebd94abd74e270e27d9c896..c4901cb8f79cb6d9ecf647c9c4b945d3d337557b 100644
+--- a/private/bpfloader.te
++++ b/private/bpfloader.te
+@@ -40,6 +40,7 @@ allow bpfloader sysfs_kprobe:file r_file_perms;
+ allow bpfloader proc_bpf:file rw_file_perms;
+ 
+ set_prop(bpfloader, bpf_progs_loaded_prop)
++get_prop(bpfloader, bpf_platform_kver_override_prop)
+ 
+ allow bpfloader bpfloader_exec:file execute_no_trans;
+ allow bpfloader bpfloader_platform_exec:file { execute execute_no_trans getattr map open read };
+diff --git a/private/netd.te b/private/netd.te
+index 59c2557675911aa4cf5bca1e2ca050d2d6d9b16d..d8fa4ad029e811557e678f1c5136f8da1606f1f1 100644
+--- a/private/netd.te
++++ b/private/netd.te
+@@ -28,6 +28,7 @@ set_prop(netd, ctl_mdnsd_prop)
+ set_prop(netd, netd_stable_secret_prop)
+ 
+ get_prop(netd, adbd_config_prop)
++get_prop(netd, bpf_platform_kver_override_prop)
+ get_prop(netd, hwservicemanager_prop)
+ get_prop(netd, device_config_netd_native_prop)
+ 
+diff --git a/private/property.te b/private/property.te
+index d9ddf166470e5e68586c87bae775160613329ea3..1668f3e4987e05b2137481fec016bf00c36006e7 100644
+--- a/private/property.te
++++ b/private/property.te
+@@ -8,6 +8,7 @@ system_internal_prop(apexd_payload_metadata_prop)
+ system_internal_prop(apexd_private_prop)
+ system_internal_prop(appsearch_vm_prop)
+ system_internal_prop(bluetooth_lea_prop)
++system_internal_prop(bpf_platform_kver_override_prop)
+ system_internal_prop(casefolding_status_prop)
+ system_internal_prop(casefolding_override_prop)
+ system_internal_prop(ctl_snapuserd_prop)
+diff --git a/private/property_contexts b/private/property_contexts
+index 73f4eca1a0229ad17f70740560d56465a6081461..836f5b0e8a98536e1c1e22a4f9afd1d75834868d 100644
+--- a/private/property_contexts
++++ b/private/property_contexts
+@@ -119,6 +119,7 @@ ro.serialno             u:object_r:serialno_prop:s0
+ ro.boot.btmacaddr       u:object_r:bluetooth_prop:s0
+ ro.boot.serialno        u:object_r:serialno_prop:s0
+ ro.bt.                  u:object_r:bluetooth_prop:s0
++ro.bpf.platform_kver_override u:object_r:bpf_platform_kver_override_prop:s0 exact string
+ ro.boot.bootreason      u:object_r:bootloader_boot_reason_prop:s0
+ ro.misctrl.             u:object_r:misctrl_prop:s0
+ persist.sys.boot.reason u:object_r:last_boot_reason_prop:s0
+@@ -385,7 +386,9 @@ perf.drop_caches        u:object_r:perf_drop_caches_prop:s0 exact enum 0 3
+ # Charger properties
+ ro.charger.                 u:object_r:charger_prop:s0
+ sys.boot_from_charger_mode  u:object_r:charger_status_prop:s0 exact int
++ro.charger_mode_autoboot u:object_r:charger_config_prop:s0 exact bool
+ ro.enable_boot_charger_mode u:object_r:charger_config_prop:s0 exact bool
++ro.product.charger.boot_min_cap u:object_r:charger_config_prop:s0 exact int
+ ro.product.charger.unplugged_shutdown_time  u:object_r:charger_config_prop:s0 exact int
+ 
+ # Prefetch boot properties which are tunables
+diff --git a/private/system_server.te b/private/system_server.te
+index 18837a894b15e2686e02391b15654bd754ccab4c..cb4eb7277f0494038762494371a3275af94257a3 100644
+--- a/private/system_server.te
++++ b/private/system_server.te
+@@ -1850,6 +1850,10 @@ neverallow {
+ # ThreadNetworkService reads Thread Network properties
+ get_prop(system_server, threadnetwork_config_prop)
+ 
++# Connectivity's in-process JNI must use the same policy kernel version as
++# netd and bpfloader while the TB132FU remains on its supported 4.19 kernel.
++get_prop(system_server, bpf_platform_kver_override_prop)
++
+ # Do not allow any domain other than init and system server to set the property
+ neverallow {
+   domain
+diff --git a/private/zygote.te b/private/zygote.te
+index 5da5704267d3f7d2b3ac1c6614a99ca631063119..466dcea00b71e1489bf92c11dd3adef18830c2ad 100644
+--- a/private/zygote.te
++++ b/private/zygote.te
+@@ -251,6 +251,10 @@ get_prop(zygote, packagemanager_config_prop)
+ # Allow zygote to read qemu.sf.lcd_density
+ get_prop(zygote, qemu_sf_lcd_density_prop)
+ 
++# Connectivity native code is preloaded in zygote.  Let it initialize the
++# shared policy-version cache from the same read-only property as netd.
++get_prop(zygote, bpf_platform_kver_override_prop)
++
+ # Allow zygote to read persist.wm.debug.* to toggle experimental window manager features in
+ # preloaded classes
+ get_prop(zygote, persist_wm_debug_prop)

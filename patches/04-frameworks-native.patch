@@ -1,0 +1,513 @@
+diff --git a/libs/cputimeinstate/Android.bp b/libs/cputimeinstate/Android.bp
+index 79cc15f571f9c980cc905c986eec4d21a23a8733..5df3b3186eac9b7f7db38fb1729bbbd6aed31c24 100644
+--- a/libs/cputimeinstate/Android.bp
++++ b/libs/cputimeinstate/Android.bp
+@@ -49,3 +49,19 @@ cc_test {
+     require_root: true,
+     test_suites: ["general-tests"],
+ }
++
++// Explicitly built, non-installed target probe for the TB132FU pre-BTF
++// compatibility object and tracepoint-attach fallback.
++cc_binary {
++    name: "timeinstate_tb132fu_probe",
++    srcs: ["Tb132fuTimeInStateProbe.cpp"],
++    static_libs: ["libtimeinstate"],
++    shared_libs: [
++        "libbase",
++        "libbpf_bcc",
++        "libbpf_minimal",
++        "liblog",
++    ],
++    compile_multilib: "64",
++    installable: false,
++}
+diff --git a/libs/cputimeinstate/Tb132fuTimeInStateProbe.cpp b/libs/cputimeinstate/Tb132fuTimeInStateProbe.cpp
+new file mode 100644
+index 0000000000000000000000000000000000000000..324dfb6e588cae64e941dedb1c44571fafc52591
+--- /dev/null
++++ b/libs/cputimeinstate/Tb132fuTimeInStateProbe.cpp
+@@ -0,0 +1,17 @@
++/*
++ * Copyright (C) 2026 The Android Open Source Project
++ *
++ * Licensed under the Apache License, Version 2.0 (the "License");
++ * you may not use this file except in compliance with the License.
++ */
++
++#include <cputimeinstate.h>
++
++#include <cstdio>
++
++int main() {
++    const bool supported = android::bpf::isTrackingUidTimesSupported();
++    const bool started = supported && android::bpf::startTrackingUidTimes();
++    std::printf("TB132FU_TIME_IN_STATE supported=%d started=%d\n", supported, started);
++    return started ? 0 : 1;
++}
+diff --git a/libs/cputimeinstate/cputimeinstate.cpp b/libs/cputimeinstate/cputimeinstate.cpp
+index b9dfd353a49a9fac6c62889d07e442cc8430d096..10afae9fddec6d75f6d41eca5d0aefbec00774bc 100644
+--- a/libs/cputimeinstate/cputimeinstate.cpp
++++ b/libs/cputimeinstate/cputimeinstate.cpp
+@@ -186,7 +186,12 @@ static bool attachTracepointProgram(const std::string &eventType, const std::str
+ static bool attachRawTracepointProgram(const std::string &eventType, const std::string &eventName) {
+     int prog_fd = retrieveProgramFd(eventType, eventName);
+     if (prog_fd < 0) return false;
+-    return bpf_attach_raw_tracepoint(prog_fd, eventName.c_str()) >= 0;
++    if (bpf_attach_raw_tracepoint(prog_fd, eventName.c_str()) >= 0) return true;
++
++    // Pre-BTF compatibility objects use Android 12L's regular tracepoint
++    // implementation for sched_process_free. Modern raw-tracepoint programs
++    // still take the path above.
++    return attachTracepointProgram(eventType, eventName);
+ }
+ 
+ static std::optional<uint32_t> getPolicyFreqIdx(uint32_t policy) {
+diff --git a/services/surfaceflinger/CompositionEngine/include/compositionengine/impl/ClientCompositionRequestCache.h b/services/surfaceflinger/CompositionEngine/include/compositionengine/impl/ClientCompositionRequestCache.h
+index c14a6e8d995c8ca88e4416bdd4d0afd752d2a264..993e1eb7a449870237a6cd642520097bc59e2caa 100644
+--- a/services/surfaceflinger/CompositionEngine/include/compositionengine/impl/ClientCompositionRequestCache.h
++++ b/services/surfaceflinger/CompositionEngine/include/compositionengine/impl/ClientCompositionRequestCache.h
+@@ -46,6 +46,7 @@ public:
+     void add(uint64_t bufferId, const renderengine::DisplaySettings& display,
+              const std::vector<LayerFE::LayerSettings>& layerSettings);
+     void remove(uint64_t bufferId);
++    void clear() { mCache.clear(); }
+ 
+ private:
+     uint32_t mMaxCacheSize;
+diff --git a/services/surfaceflinger/CompositionEngine/include/compositionengine/impl/Output.h b/services/surfaceflinger/CompositionEngine/include/compositionengine/impl/Output.h
+index 2379aced799964749e1f8e971faba99e196b41e9..82d238ae308500fa237d10dc58f38df2fc777a71 100644
+--- a/services/surfaceflinger/CompositionEngine/include/compositionengine/impl/Output.h
++++ b/services/surfaceflinger/CompositionEngine/include/compositionengine/impl/Output.h
+@@ -197,6 +197,7 @@ private:
+     OutputLayer* mLayerRequestingBackgroundBlur = nullptr;
+     std::unique_ptr<ClientCompositionRequestCache> mClientCompositionRequestCache;
+     std::unique_ptr<planner::Planner> mPlanner;
++    bool mLayerCachingRequested = false;
+     std::unique_ptr<HwcAsyncWorker> mHwComposerAsyncWorker;
+ 
+     bool mPredictCompositionStrategy = false;
+diff --git a/services/surfaceflinger/CompositionEngine/include/compositionengine/impl/OutputCompositionState.h b/services/surfaceflinger/CompositionEngine/include/compositionengine/impl/OutputCompositionState.h
+index e1ebb6759a9e9e771d609dd360bf47346a587594..5e25e27467de719e9a75061bf5d38073045664f3 100644
+--- a/services/surfaceflinger/CompositionEngine/include/compositionengine/impl/OutputCompositionState.h
++++ b/services/surfaceflinger/CompositionEngine/include/compositionengine/impl/OutputCompositionState.h
+@@ -142,6 +142,14 @@ struct OutputCompositionState {
+     // The frameInterval for the next present
+     Fps frameInterval{};
+ 
++    // Board-private composition metadata; Lights remains the physical backlight owner.
++    bool legacyBacklightNits{false};
++
++    bool needsLegacyClientComposition() const {
++        return legacyBacklightNits && sdrWhitePointNits > 0.f &&
++                displayBrightnessNits > sdrWhitePointNits;
++    }
++
+     // Current display brightness
+     float displayBrightnessNits{-1.f};
+ 
+diff --git a/services/surfaceflinger/CompositionEngine/src/Output.cpp b/services/surfaceflinger/CompositionEngine/src/Output.cpp
+index 046441b902537744d79fff6b226b3131ed7ba80e..72ba3edf7b5d6fe70852975fb63118df05c0b989 100644
+--- a/services/surfaceflinger/CompositionEngine/src/Output.cpp
++++ b/services/surfaceflinger/CompositionEngine/src/Output.cpp
+@@ -147,6 +147,8 @@ void Output::setCompositionEnabled(bool enabled) {
+ }
+ 
+ void Output::setLayerCachingEnabled(bool enabled) {
++    mLayerCachingRequested = enabled;
++    enabled = enabled && !getState().needsLegacyClientComposition();
+     if (enabled == (mPlanner != nullptr)) {
+         return;
+     }
+@@ -302,6 +304,17 @@ void Output::setDisplayBrightness(float sdrWhitePointNits, float displayBrightne
+     }
+     outputState.sdrWhitePointNits = sdrWhitePointNits;
+     outputState.displayBrightnessNits = displayBrightnessNits;
++    if (outputState.legacyBacklightNits) {
++        // Cached sets and predicted HWC decisions include the previous luminance policy.
++        // Never send a flattened DEVICE override around the legacy CLIENT requirement.
++        const bool cachingRequested = mLayerCachingRequested;
++        setLayerCachingEnabled(false);
++        setLayerCachingEnabled(cachingRequested);
++        outputState.previousDeviceRequestedChanges.reset();
++        outputState.previousDeviceRequestedSuccess = false;
++        outputState.reusedClientComposition = false;
++        if (mClientCompositionRequestCache) mClientCompositionRequestCache->clear();
++    }
+     dirtyEntireOutput();
+ }
+ 
+@@ -898,7 +911,8 @@ void Output::updateCompositionState(const compositionengine::CompositionRefreshA
+                 refreshArgs.forcedClientCompositionLayerStacks.contains(outputLayerStack);
+ 
+         layer->updateCompositionState(refreshArgs.updatingGeometryThisFrame,
+-                                      layerForceClientComposition || forceClientComposition,
++                                      getState().needsLegacyClientComposition() ||
++                                              layerForceClientComposition || forceClientComposition,
+                                       refreshArgs.internalDisplayRotationFlags,
+                                       properties ? properties->lutProperties : std::nullopt);
+ 
+@@ -1075,7 +1089,7 @@ ui::Dataspace Output::getBestDataspace(ui::Dataspace* outHdrDataSpace,
+             case ui::Dataspace::BT2020_ITU_PQ:
+                 bestDataSpace = ui::Dataspace::DISPLAY_P3;
+                 *outHdrDataSpace = ui::Dataspace::BT2020_PQ;
+-                *outIsHdrClientComposition =
++                *outIsHdrClientComposition = getState().needsLegacyClientComposition() ||
+                         layer->getLayerFE().getCompositionState()->forceClientComposition;
+                 break;
+             case ui::Dataspace::BT2020_HLG:
+diff --git a/services/surfaceflinger/CompositionEngine/tests/OutputTest.cpp b/services/surfaceflinger/CompositionEngine/tests/OutputTest.cpp
+index 37f9ffe700f3d37419bb65a7b7f11d710b178dac..7494644d00267933a1964949bb07e5ee0cc705bf 100644
+--- a/services/surfaceflinger/CompositionEngine/tests/OutputTest.cpp
++++ b/services/surfaceflinger/CompositionEngine/tests/OutputTest.cpp
+@@ -616,6 +616,53 @@ TEST_F(OutputTest, setRenderSurfaceResetsBounds) {
+  * Output::setDisplayBrightness()
+  */
+ 
++TEST_F(OutputTest, legacyNitsDisableAndRestoreCachingWithoutStagingBacklight) {
++    const auto size = ui::Size(1, 1);
++    EXPECT_CALL(*mRenderSurface, getSize()).WillRepeatedly(ReturnRef(size));
++    mOutput->setLayerCachingEnabled(true);
++    mOutput->editState().legacyBacklightNits = true;
++    mOutput->setDisplayBrightness(100.f, 100.f);
++    EXPECT_TRUE(mOutput->plannerEnabled());
++    EXPECT_FALSE(mOutput->getState().needsLegacyClientComposition());
++
++    mOutput->setDisplayBrightness(100.f, 400.f);
++    EXPECT_FALSE(mOutput->plannerEnabled());
++    EXPECT_TRUE(mOutput->getState().needsLegacyClientComposition());
++    EXPECT_FALSE(mOutput->getState().displayBrightness.has_value());
++    // A policy refresh cannot re-enable flattening while HIDL needs GPU dimming.
++    mOutput->setLayerCachingEnabled(true);
++    EXPECT_FALSE(mOutput->plannerEnabled());
++
++    mOutput->editState().previousDeviceRequestedChanges.emplace();
++    mOutput->editState().previousDeviceRequestedSuccess = true;
++    mOutput->editState().reusedClientComposition = true;
++    mOutput->setDisplayBrightness(200.f, 200.f);
++    EXPECT_TRUE(mOutput->plannerEnabled());
++    EXPECT_FALSE(mOutput->getState().needsLegacyClientComposition());
++    EXPECT_FALSE(mOutput->getState().previousDeviceRequestedChanges.has_value());
++    EXPECT_FALSE(mOutput->getState().previousDeviceRequestedSuccess);
++    EXPECT_FALSE(mOutput->getState().reusedClientComposition);
++    EXPECT_FALSE(mOutput->getState().displayBrightness.has_value());
++
++    mOutput->setDisplayBrightness(100.f, 400.f);
++    mOutput->setCompositionEnabled(false);
++    mOutput->setDisplayBrightness(-1.f, -1.f);
++    mOutput->setCompositionEnabled(true);
++    EXPECT_FALSE(mOutput->getState().needsLegacyClientComposition());
++    EXPECT_TRUE(mOutput->plannerEnabled());
++    EXPECT_FALSE(mOutput->getState().displayBrightness.has_value());
++}
++
++TEST_F(OutputTest, ordinaryNitsDoNotDisableCachingOrForceLegacyClientComposition) {
++    const auto size = ui::Size(1, 1);
++    EXPECT_CALL(*mRenderSurface, getSize()).WillRepeatedly(ReturnRef(size));
++    mOutput->setLayerCachingEnabled(true);
++    mOutput->setDisplayBrightness(100.f, 400.f);
++    EXPECT_TRUE(mOutput->plannerEnabled());
++    EXPECT_FALSE(mOutput->getState().needsLegacyClientComposition());
++    EXPECT_FALSE(mOutput->getState().displayBrightness.has_value());
++}
++
+ TEST_F(OutputTest, setNextBrightness) {
+     constexpr float kDisplayBrightness = 0.5f;
+     mOutput->setNextBrightness(kDisplayBrightness);
+@@ -829,6 +876,30 @@ TEST_F(OutputUpdateAndWriteCompositionStateTest, doesNothingIfLayers) {
+     mOutput->writeCompositionState(args);
+ }
+ 
++TEST_F(OutputUpdateAndWriteCompositionStateTest, legacyHeadroomForcesEveryLayerAndReleasesAtEquality) {
++    InjectedLayer first;
++    InjectedLayer second;
++    injectOutputLayer(first);
++    injectOutputLayer(second);
++    EXPECT_CALL(*first.outputLayer, getOutput()).WillRepeatedly(ReturnRef(*mOutput));
++    EXPECT_CALL(*second.outputLayer, getOutput()).WillRepeatedly(ReturnRef(*mOutput));
++    mOutput->editState().isEnabled = true;
++    mOutput->editState().legacyBacklightNits = true;
++    CompositionRefreshArgs args;
++    args.updatingGeometryThisFrame = true;
++
++    mOutput->setDisplayBrightness(100.f, 400.f);
++    EXPECT_CALL(*first.outputLayer, updateCompositionState(true, true, ui::Transform::ROT_0, _));
++    EXPECT_CALL(*second.outputLayer, updateCompositionState(true, true, ui::Transform::ROT_0, _));
++    mOutput->updateCompositionState(args);
++
++    mOutput->setDisplayBrightness(100.f, 100.f);
++    EXPECT_CALL(*first.outputLayer, updateCompositionState(true, false, ui::Transform::ROT_0, _));
++    EXPECT_CALL(*second.outputLayer, updateCompositionState(true, false, ui::Transform::ROT_0, _));
++    mOutput->updateCompositionState(args);
++    EXPECT_FALSE(mOutput->getState().displayBrightness.has_value());
++}
++
+ TEST_F(OutputUpdateAndWriteCompositionStateTest, doesNothingIfOutputNotEnabled) {
+     InjectedLayer layer1;
+     InjectedLayer layer2;
+diff --git a/services/surfaceflinger/DisplayHardware/ComposerHal.h b/services/surfaceflinger/DisplayHardware/ComposerHal.h
+index 00897e20217e91f8bf450d9da8143d6873096505..5f7136cafeeccb136d6cb7a1dae95dd473fbeef7 100644
+--- a/services/surfaceflinger/DisplayHardware/ComposerHal.h
++++ b/services/surfaceflinger/DisplayHardware/ComposerHal.h
+@@ -114,6 +114,9 @@ public:
+         DisplayCommandModeset,
+     };
+ 
++    // Provider identity, independent of advertised display capabilities.
++    virtual bool isLegacyHidl() const { return false; }
++
+     virtual bool isSupported(OptionalFeature) const = 0;
+     virtual bool isVrrSupported() const = 0;
+     virtual bool isDisplayCommandModesetSupported() const = 0;
+diff --git a/services/surfaceflinger/DisplayHardware/HidlComposerHal.h b/services/surfaceflinger/DisplayHardware/HidlComposerHal.h
+index 727dc5cfb778d66e4db560857b5c78f8679f77f6..0bafb5d3f718a461b86cc87c07bcc05164e32dc6 100644
+--- a/services/surfaceflinger/DisplayHardware/HidlComposerHal.h
++++ b/services/surfaceflinger/DisplayHardware/HidlComposerHal.h
+@@ -164,6 +164,7 @@ public:
+     explicit HidlComposer(const std::string& serviceName);
+     ~HidlComposer() override;
+ 
++    bool isLegacyHidl() const override { return true; }
+     bool isSupported(OptionalFeature) const override;
+     bool isVrrSupported() const override;
+     bool isDisplayCommandModesetSupported() const override;
+diff --git a/services/surfaceflinger/FrontEnd/LayerSnapshotBuilder.cpp b/services/surfaceflinger/FrontEnd/LayerSnapshotBuilder.cpp
+index 76b4b3e2603c5edc4f0c8a4abddef5a73d3627e5..085cf621ffeacd2bb9a27d6b814a2be2efd0a69d 100644
+--- a/services/surfaceflinger/FrontEnd/LayerSnapshotBuilder.cpp
++++ b/services/surfaceflinger/FrontEnd/LayerSnapshotBuilder.cpp
+@@ -24,6 +24,7 @@
+ #include <numeric>
+ #include <optional>
+ 
++#include <android-base/properties.h>
+ #include <android/gui/ISystemContentPriorityConstants.h>
+ #include <android/gui/Vec2.h>
+ #include <android/ipcrenderbuffer/OoprServer.h>
+@@ -52,6 +53,12 @@ using namespace ftl::flag_operators;
+ 
+ namespace {
+ 
++bool forceClientCompositionForCursor() {
++    static const bool forceClientCursor =
++            android::base::GetProperty("ro.product.vendor.device", "") == "TB132FU";
++    return forceClientCursor;
++}
++
+ float getMaxHdrSdrRatio(float left, float right) {
+     if (left >= 1.f && right >= 1.f) {
+         return std::min(left, right);
+@@ -1544,7 +1551,9 @@ void LayerSnapshotBuilder::updateSnapshot(LayerSnapshot& snapshot, const Args& a
+     }
+ 
+     // computed snapshot properties
+-    snapshot.forceClientComposition = snapshot.shadowSettings.length > 0 ||
++    snapshot.forceClientComposition =
++            (requested.potentialCursor && forceClientCompositionForCursor()) ||
++            snapshot.shadowSettings.length > 0 ||
+             snapshot.stretchEffect.hasEffect() || snapshot.edgeExtensionEffect.hasEffect() ||
+             snapshot.borderSettings.strokeWidth > 0 ||
+             !snapshot.boxShadowSettings.boxShadows.empty() || snapshot.renderCommandBufferFrameId ||
+diff --git a/services/surfaceflinger/Scheduler/RefreshRateSelector.cpp b/services/surfaceflinger/Scheduler/RefreshRateSelector.cpp
+index ece6fbc1da601e1b4848faa2b0aa8422f248c99b..cacabb6be8b57428ace88082e136d86e90963375 100644
+--- a/services/surfaceflinger/Scheduler/RefreshRateSelector.cpp
++++ b/services/surfaceflinger/Scheduler/RefreshRateSelector.cpp
+@@ -815,9 +815,14 @@ auto RefreshRateSelector::getRankedFrameRatesLocked(const std::vector<LayerRequi
+ 
+     // Consider the touch event if there are no Explicit* layers. Otherwise wait until after we've
+     // selected a refresh rate to see if we should apply touch boost.
++    static const bool kTouchBoostUsesAppRequestRange =
++            base::GetProperty("ro.product.vendor.device", "") == "TB132FU";
+     if (signals.touch && !hasExplicitVoteLayers) {
+         ALOGV("Touch Boost");
+-        const auto ranking = rankFrameRates(anchorGroup, RefreshRateOrder::Descending);
++        const auto ranking =
++                rankFrameRates(anchorGroup, RefreshRateOrder::Descending, std::nullopt,
++                               [](FrameRateMode) { return true; },
++                               kTouchBoostUsesAppRequestRange);
+         SFTRACE_FORMAT_INSTANT("%s (Touch Boost)",
+                                to_string(ranking.front().frameRateMode.fps).c_str());
+         return {ranking, GlobalSignals{.touch = true}};
+@@ -1118,7 +1123,10 @@ auto RefreshRateSelector::getRankedFrameRatesLocked(const std::vector<LayerRequi
+     const bool isLateGlobalTouchBoost = signals.touch && explicitDefaultVoteLayers == 0;
+     const bool isLateTouchBoost = isLateGlobalTouchBoost || isAppTouchBoost;
+     if (isLateTouchBoost && isTouchBoostForExplicitExact() && isTouchBoostForCategory()) {
+-        const auto touchRefreshRates = rankFrameRates(anchorGroup, RefreshRateOrder::Descending);
++        const auto touchRefreshRates =
++                rankFrameRates(anchorGroup, RefreshRateOrder::Descending, std::nullopt,
++                               [](FrameRateMode) { return true; },
++                               kTouchBoostUsesAppRequestRange);
+         using fps_approx_ops::operator<;
+ 
+         if (scores.front().frameRateMode.fps <= touchRefreshRates.front().frameRateMode.fps) {
+@@ -1392,7 +1400,8 @@ auto RefreshRateSelector::getPreferredFpsForMode(std::optional<int> anchorGroupO
+ auto RefreshRateSelector::rankFrameRates(std::optional<int> anchorGroupOpt,
+                                          RefreshRateOrder refreshRateOrder,
+                                          std::optional<DisplayModeId> preferredDisplayModeOpt,
+-                                         const RankFrameRatesPredicate& predicate) const
++                                         const RankFrameRatesPredicate& predicate,
++                                         bool useAppRequestRange) const
+         -> FrameRateRanking {
+     const char* const whence = __func__;
+ 
+@@ -1437,10 +1446,11 @@ auto RefreshRateSelector::rankFrameRates(std::optional<int> anchorGroupOpt,
+         ranking.emplace_back(ScoredFrameRate{frameRateMode, score});
+     };
+ 
++    const auto& frameRates = useAppRequestRange ? mAppRequestFrameRates : mPrimaryFrameRates;
+     if (refreshRateOrder == RefreshRateOrder::Ascending) {
+-        std::for_each(mPrimaryFrameRates.begin(), mPrimaryFrameRates.end(), rankFrameRate);
++        std::for_each(frameRates.begin(), frameRates.end(), rankFrameRate);
+     } else {
+-        std::for_each(mPrimaryFrameRates.rbegin(), mPrimaryFrameRates.rend(), rankFrameRate);
++        std::for_each(frameRates.rbegin(), frameRates.rend(), rankFrameRate);
+     }
+ 
+     if (!ranking.empty() || !anchorGroupOpt) {
+diff --git a/services/surfaceflinger/Scheduler/RefreshRateSelector.h b/services/surfaceflinger/Scheduler/RefreshRateSelector.h
+index d2fc0ff0707546a07a54021d331f080383b9e4cc..0ce4cef9ff80b8c969dc4415c8e76b6fe7ac85af 100644
+--- a/services/surfaceflinger/Scheduler/RefreshRateSelector.h
++++ b/services/surfaceflinger/Scheduler/RefreshRateSelector.h
+@@ -487,13 +487,14 @@ private:
+ 
+     typedef std::function<bool(const FrameRateMode)> RankFrameRatesPredicate;
+ 
+-    // Rank the frame rates.
+-    // Only modes in the primary range for which `predicate` is `true` will be scored.
+-    // Does not use the app requested range.
++    // Rank the frame rates. By default, only modes in the primary range for which
++    // `predicate` is `true` will be scored. A device-scoped touch boost may opt into
++    // the wider app-request range without changing the idle/default policy.
+     FrameRateRanking rankFrameRates(
+             std::optional<int> anchorGroupOpt, RefreshRateOrder refreshRateOrder,
+             std::optional<DisplayModeId> preferredDisplayModeOpt = std::nullopt,
+-            const RankFrameRatesPredicate& predicate = [](FrameRateMode) { return true; }) const
++            const RankFrameRatesPredicate& predicate = [](FrameRateMode) { return true; },
++            bool useAppRequestRange = false) const
+             REQUIRES(mLock);
+ 
+     const Policy* getCurrentPolicyLocked() const REQUIRES(mLock);
+diff --git a/services/surfaceflinger/SurfaceFlinger.cpp b/services/surfaceflinger/SurfaceFlinger.cpp
+index 9ca23b8cfbbb1aab498a3b035c7054e22839e530..8dff4d1443b250f21b8c6704149fa1fda25e86fd 100644
+--- a/services/surfaceflinger/SurfaceFlinger.cpp
++++ b/services/surfaceflinger/SurfaceFlinger.cpp
+@@ -2547,6 +2547,61 @@ status_t SurfaceFlinger::setDisplayBrightness(const sp<IBinder>& displayToken,
+                    const bool supportsDisplayBrightnessCommand =
+                            getHwComposer().getComposer()->isSupported(
+                                    Hwc2::Composer::OptionalFeature::DisplayBrightnessCommand);
++                   // TB132FU's legacy HIDL provider has no brightness setter. Lights owns
++                   // physical brightness; this board opt-in acknowledges composition nits only.
++                   const bool legacyNits = !display->isVirtual() &&
++                           display->getPhysicalId() == mFrontInternalDisplayId &&
++                           base::GetBoolProperty(
++                                   "ro.surface_flinger.tb132fu_legacy_backlight_nits", false) &&
++                           getHwComposer().getComposer()->isLegacyHidl() &&
++                           !supportsDisplayBrightnessCommand &&
++                           mPhysicalDisplays.get(display->getPhysicalId())
++                                   .transform([&](const PhysicalDisplay& physical) {
++                                       return physical.isInternal() && physical.token() == displayToken;
++                                   }).value_or(false) &&
++                           !getHwComposer().hasDisplayCapability(display->getPhysicalId(),
++                                                                 DisplayCapability::BRIGHTNESS);
++                   if (legacyNits) {
++                       auto compositionDisplay = display->getCompositionDisplay();
++                       auto& state = compositionDisplay->editState();
++                       const bool finite = std::isfinite(brightness.displayBrightness) &&
++                               std::isfinite(brightness.sdrWhitePoint) &&
++                               std::isfinite(brightness.displayBrightnessNits) &&
++                               std::isfinite(brightness.sdrWhitePointNits);
++                       const bool normalized =
++                               (brightness.displayBrightness == -1.f ||
++                                brightness.displayBrightness >= 0.f) &&
++                               brightness.displayBrightness <= 1.f &&
++                               (brightness.sdrWhitePoint == -1.f || brightness.sdrWhitePoint >= 0.f) &&
++                               brightness.sdrWhitePoint <= 1.f;
++                       const bool clear = brightness.displayBrightness == -1.f ||
++                               (brightness.displayBrightnessNits == 0.f &&
++                                brightness.sdrWhitePointNits == 0.f);
++                       const bool calibrated = brightness.sdrWhitePointNits > 0.f &&
++                               brightness.displayBrightnessNits >= brightness.sdrWhitePointNits &&
++                               std::isfinite(brightness.displayBrightnessNits /
++                                             brightness.sdrWhitePointNits);
++                       const bool valid = finite && normalized && (clear || calibrated);
++                       // A rejected request must also retire stale headroom. Unknown is -1/-1.
++                       const float sdrNits = valid && !clear ? brightness.sdrWhitePointNits : -1.f;
++                       const float displayNits = valid && !clear ? brightness.displayBrightnessNits
++                                                               : -1.f;
++                       const bool changed = state.sdrWhitePointNits != sdrNits ||
++                               state.displayBrightnessNits != displayNits;
++                       state.legacyBacklightNits = true;
++                       compositionDisplay->setDisplayBrightness(sdrNits, displayNits);
++                       const float currentHdrSdrRatio =
++                               valid && !clear ? displayNits / sdrNits : 1.f;
++                       FTL_FAKE_GUARD(kMainThreadContext,
++                                     display->updateHdrSdrRatioOverlayRatio(currentHdrSdrRatio));
++                       if (changed) {
++                           mVisibleRegionsDirty = true;
++                           scheduleComposite(FrameHint::kNone);
++                       }
++                       // No stageBrightness/setNextBrightness/persistBrightness: metadata never
++                       // enters the HWC brightness queue, including power restoration.
++                       return ftl::yield<status_t>(valid ? OK : BAD_VALUE);
++                   }
+                    // If we support applying display brightness as a command, then we also support
+                    // dimming SDR layers.
+                    if (supportsDisplayBrightnessCommand) {
+@@ -4025,9 +4080,22 @@ void SurfaceFlinger::setForcedClientCompositionLayerStacks(
+     }
+ 
+     const auto& displays = FTL_FAKE_GUARD(mStateLock, mDisplays);
+-    if (forceAllDisplaysToClientComposition) {
++    static const bool legacyMtkDualDisplay =
++            base::GetProperty("ro.product.vendor.device", "") == "TB132FU";
++    const auto& physicalDisplays = FTL_FAKE_GUARD(mStateLock, mPhysicalDisplays);
++    // This legacy composer strobes during video/cursor composition changes with
++    // two physical outputs. Client composition on both outputs is stable at
++    // 120/60 Hz; forcing only the external output leaves the panel affected.
++    // Re-evaluate the topology each frame so unplug restores ordinary composition.
++    const bool forcePhysicalDisplaysToClientComposition =
++            legacyMtkDualDisplay &&
++            std::any_of(physicalDisplays.begin(), physicalDisplays.end(),
++                        [](const auto& entry) { return !entry.second.isInternal(); });
++    if (forceAllDisplaysToClientComposition || forcePhysicalDisplaysToClientComposition) {
+         for (const auto& [_, display] : displays) {
+-            refreshArgs.forcedClientCompositionLayerStacks.insert(display->getLayerStack());
++            if (forceAllDisplaysToClientComposition || display->isPhysical()) {
++                refreshArgs.forcedClientCompositionLayerStacks.insert(display->getLayerStack());
++            }
+         }
+         return;
+     }
+@@ -5118,7 +5186,16 @@ void SurfaceFlinger::processDisplayChanged(const wp<IBinder>& displayToken,
+     }();
+     // Recreate the DisplayDevice if the surface or sequence ID changed.
+     if (didVirtualDisplaySurfaceChange || currentState.sequenceId != drawingState.sequenceId) {
++        // Only transfer within this same-token, same-physical-display recreation. A removed
++        // token or a new hotplug display must receive fresh metadata from DisplayManager.
++        std::optional<std::pair<float, float>> legacyNits;
+         if (const auto display = getDisplayDeviceLocked(displayToken)) {
++            const auto& outputState = display->getCompositionDisplay()->getState();
++            if (currentState.isPhysical() && drawingState.isPhysical() &&
++                currentState.getPhysical().id == drawingState.getPhysical().id &&
++                outputState.legacyBacklightNits) {
++                legacyNits = {outputState.sdrWhitePointNits, outputState.displayBrightnessNits};
++            }
+             display->disconnect();
+             if (const auto virtualDisplayIdVariant = display->getVirtualDisplayIdVariant()) {
+                 releaseVirtualDisplay(*virtualDisplayIdVariant);
+@@ -5141,6 +5218,16 @@ void SurfaceFlinger::processDisplayChanged(const wp<IBinder>& displayToken,
+         }
+ 
+         processDisplayAdded(displayToken, currentState);
++        if (legacyNits) {
++            if (const auto display = getDisplayDeviceLocked(displayToken);
++                display && !getHwComposer().hasDisplayCapability(
++                                   display->getPhysicalId(), DisplayCapability::BRIGHTNESS)) {
++                auto output = display->getCompositionDisplay();
++                output->editState().legacyBacklightNits = true;
++                output->setDisplayBrightness(legacyNits->first, legacyNits->second);
++                mVisibleRegionsDirty = true;
++            }
++        }
+ 
+         if (currentState.isPhysical()) {
+             static_cast<void>(

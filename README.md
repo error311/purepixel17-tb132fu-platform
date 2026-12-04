@@ -1,16 +1,18 @@
-# Pure Pixel 17 R7 Android platform integration
+# Pure Pixel 17.2 R8 Android platform integration
 
-Source-only Android 17 platform patches for the Lenovo Tab P11 Pro Gen 2
-(TB132FU). R7 uses the Android 17 platform base and the November 1, 2026
+Source-only Android 17.2 QPR2 platform patches for the Lenovo Tab P11 Pro Gen 2
+(TB132FU). R8 uses the Android 17.2 QPR2 platform base and the December 1, 2026
 platform security level.
 
 - [Android device tree](https://github.com/error311/android_device_lenovo_tb132fu)
-- [6.12 kernel source](https://github.com/error311/tb132fu-kernel)
+- [6.12 K2 kernel source](https://github.com/error311/tb132fu-kernel)
+- [Pure Pixel 17 R7 platform branch](https://github.com/error311/purepixel17-tb132fu-platform/tree/purepixel17-tb132fu-r7)
 - [Pure Pixel 17 R6 platform branch](https://github.com/error311/purepixel17-tb132fu-platform/tree/purepixel17-tb132fu-r6)
 
 ## Apply the patch set
 
-Start with a clean AOSP Android 17 checkout. Place
+Start with a clean AOSP Android 17.2 QPR2 checkout
+at the android-17.0.0_r2 manifest tag. Place
 `manifest/tb132fu-platform-bases.xml` in the checkout's `.repo/local_manifests/`
 directory and sync the projects listed in `PROJECTS.tsv`. Once they are at the
 recorded base revisions, run:
@@ -23,6 +25,11 @@ The helper verifies the input revisions, patch checksums, and expected output
 tree for each project. Bring the Android device tree into the checkout and
 supply any separately obtained vendor and Google dependencies for your own
 build. Repository checksums and expected trees are source provenance.
+
+## OTA migration
+
+Public R7 needs the one-time [signed Updater hotfix](https://sourceforge.net/projects/purepixel17-tb132fu/files/R7/Updater-Hotfix/) before upgrading through Settings.
+[Hotfix source](migration/) is available here. R8 includes the fixed updater.
 
 ## OTA developer tools
 
