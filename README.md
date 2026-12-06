@@ -1,13 +1,15 @@
-# Pure Pixel 17.2 R9 Android platform integration
+# Pure Pixel 17.2 R10 Android platform integration
 
 Source-only Android 17.2 QPR2 platform patches for the Lenovo Tab P11 Pro Gen 2
-(TB132FU). R9 uses the Android 17.2 QPR2 platform base and the December 1, 2026
-platform security level. About tablet reports the shared Linux 6.12.119 K3 kernel.
+(TB132FU). R10 uses the Android 17.2 QPR2 platform base and the December 1, 2026
+platform security level. About tablet reports the shared Linux 6.12.119 K4 kernel.
 
-- [R9 Android device tree](https://github.com/error311/android_device_lenovo_tb132fu/tree/purepixel17-r9-k3)
-- [Linux 6.12.119 K3 source](https://github.com/error311/tb132fu-kernel/tree/purepixel17-r9-k3)
+- [R10 Android device tree](https://github.com/error311/android_device_lenovo_tb132fu/tree/purepixel17-r10-k4)
+- [Linux 6.12.119 K4 source](https://github.com/error311/tb132fu-kernel/tree/purepixel17-r10-k4)
 - [Pure Pixel 17 R7 platform branch](https://github.com/error311/purepixel17-tb132fu-platform/tree/purepixel17-tb132fu-r7)
 - [Pure Pixel 17 R6 platform branch](https://github.com/error311/purepixel17-tb132fu-platform/tree/purepixel17-tb132fu-r6)
+
+R10 improves video surface reconnection, the compact volume slider, and tablet lock-screen behavior.
 
 ## Apply the patch set
 
@@ -29,7 +31,7 @@ build. Repository checksums and expected trees are source provenance.
 ## OTA migration
 
 Public R7 needs the one-time [signed Updater hotfix](https://sourceforge.net/projects/purepixel17-tb132fu/files/R7/Updater-Hotfix/) before upgrading through Settings.
-[Hotfix source](migration/) is available here. R8 and R9 include the
+[Hotfix source](migration/) is available here. R8 and later include the
 fixed Updater and use the `tb132fu-v2.json` release feed.
 
 ## OTA developer tools

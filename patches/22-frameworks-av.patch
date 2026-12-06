@@ -1,3 +1,30 @@
+diff --git a/media/libstagefright/MediaCodec.cpp b/media/libstagefright/MediaCodec.cpp
+index ba2f5166e4f188661034d388d586a7b884bcd638..93b5dd8b0b7bc28c7e020b5d383df535a0b77ef1 100644
+--- a/media/libstagefright/MediaCodec.cpp
++++ b/media/libstagefright/MediaCodec.cpp
+@@ -7718,11 +7718,21 @@ status_t MediaCodec::connectToSurface(const sp<Surface> &surface, uint32_t *gene
+                     new OnBufferReleasedListener(*generation, mBufferChannel);
+             err = surfaceConnectWithListener(
+                     surface, listener, "connectToSurface(reconnect-with-listener)");
++#if COM_ANDROID_GRAPHICS_LIBGUI_FLAGS(WB_MEDIA_MIGRATION)
++            if (err == OK) {
++                // Disconnect clears the local Surface generation. The codec buffer migration
++                // attaches through Surface, which stamps buffers with that local value.
++                err = surface->setGenerationNumber(*generation);
++                if (err != OK) {
++                    nativeWindowDisconnect(surface.get(), "connectToSurface(generation-update)");
++                }
++            }
++#endif
+         }
+ 
+         if (err != OK) {
+             *generation = 0;
+-            ALOGE("nativeWindowConnect/surfaceConnectWithListener returned an error: %s (%d)",
++            ALOGE("Failed to connect or initialize the output surface: %s (%d)",
+                     strerror(-err), err);
+         } else {
+             if (!mAllowFrameDroppingBySurface) {
 diff --git a/services/audiopolicy/common/managerdefinitions/src/AudioPolicyConfig.cpp b/services/audiopolicy/common/managerdefinitions/src/AudioPolicyConfig.cpp
 index 0053bf29f1ca4a64acad104a27386308c0f6cc2f..6ef64d6ef6d0039cb6220af9267342cad32a3957 100644
 --- a/services/audiopolicy/common/managerdefinitions/src/AudioPolicyConfig.cpp

@@ -107,6 +107,18 @@ index 9522393807a12acc9615081d420d36ebe03fc5fb..6dc9747c495b24af4afe7b16baa02d66
 +    <!-- TODO(b/496286136): Whether to force showing the icon on the locale picker screen. -->
 +    <bool name="config_force_showing_icon_on_locale_picker_screen">false</bool>
  </resources>
+diff --git a/res/values/preference_purposes.xml b/res/values/preference_purposes.xml
+index b02aa99b7077d87081f895a9ad345b5eda8dcd85..8e83d877f6f130c005c285afc6e089d8fa8641d6 100644
+--- a/res/values/preference_purposes.xml
++++ b/res/values/preference_purposes.xml
+@@ -413,6 +413,7 @@
+     <string name="notification_bubbles_app_preference_description" translatable="false">The preference options for bubbles.</string>
+     <string name="battery_header_purpose" translatable="false">Displays the current battery level as a percentage</string>
+     <string name="percentage_category_purpose" translatable="false">percentage_category</string>
++    <string name="power_usage_summary_charging_category_purpose" translatable="false">Groups charging settings on the Battery screen.</string>
+     <string name="power_usage_summary_category_purpose" translatable="false">power_usage_summary_category</string>
+     <string name="power_usage_summary_screen_purpose" translatable="false">Allows users to monitor current battery level and status, view detailed usage statistics, and manage power-saving and battery health features such as Battery Saver and Adaptive Charging.</string>
+     <string name="power_background_usage_details_screen_purpose" translatable="false">Displays battery usage details for the selected app and allows users to manage its background power consumption modes. This can be optimized based on usage, unrestricted which will use more battery, or disabled entirely which may cause apps to not work as expected. For example, notifications may be delayed.</string>
 diff --git a/res/values/strings.xml b/res/values/strings.xml
 index 3eb8dbdb95f1557ed5d3c439797c52ea17c41a18..9a46fa37f19847f66de77a08a429b10430a6d796 100644
 --- a/res/values/strings.xml
@@ -410,10 +422,20 @@ index 41f7733cfb2bf33e2e3ac859789dca1ca63a26ae..45747be57bfc971f971d0fb5ad00041c
      <Preference
          android:key="os_firmware_version"
 diff --git a/res/xml/power_usage_summary.xml b/res/xml/power_usage_summary.xml
-index 898a9899e612b1af451e071303e58bd13438e1cb..43768112dbba372de6b449fd7bfc4637892c152f 100644
+index 898a9899e612b1af451e071303e58bd13438e1cb..8b45d051f00a61ebdd9cf0b8abc7b0d4ec437eea 100644
 --- a/res/xml/power_usage_summary.xml
 +++ b/res/xml/power_usage_summary.xml
-@@ -66,6 +66,13 @@
+@@ -44,6 +44,9 @@
+         android:title="@string/summary_placeholder"
+         settings:controller="com.android.settings.fuelgauge.batterytip.BatteryTipPreferenceController" />
+ 
++    <com.android.settingslib.widget.UntitledPreferenceCategory
++        android:key="power_usage_summary_charging_category" />
++
+     <com.android.settingslib.widget.UntitledPreferenceCategory
+         android:key="power_usage_summary_category">
+         <Preference
+@@ -66,6 +69,13 @@
              android:title="@string/smart_battery_manager_title"
              settings:controller="com.android.settings.fuelgauge.batterytip.BatteryManagerPreferenceController"
              settings:keywords="@string/keywords_battery_adaptive_preferences" />
@@ -2143,6 +2165,21 @@ index 0000000000000000000000000000000000000000..2d549c3c09187aa15ee986eb626b791b
 +        return true;
 +    }
 +}
+diff --git a/src/com/android/settings/fuelgauge/batteryusage/PowerUsageSummaryScreen.kt b/src/com/android/settings/fuelgauge/batteryusage/PowerUsageSummaryScreen.kt
+index 0eb9a1c7959df23020b7e94986cb1d23b3c7e808..e77c25c21a8014102ce3e7971e0b76ea6b4b7527 100644
+--- a/src/com/android/settings/fuelgauge/batteryusage/PowerUsageSummaryScreen.kt
++++ b/src/com/android/settings/fuelgauge/batteryusage/PowerUsageSummaryScreen.kt
+@@ -84,6 +84,10 @@ open class PowerUsageSummaryScreen :
+     override fun getPreferenceHierarchy(context: Context, coroutineScope: CoroutineScope) =
+         preferenceHierarchy(context) {
+             +BatteryHeaderPreference()
++            +UntitledPreferenceCategoryMetadata(
++                key = "power_usage_summary_charging_category",
++                purpose = R.string.power_usage_summary_charging_category_purpose,
++            )
+             +UntitledPreferenceCategoryMetadata(
+                 key = "power_usage_summary_category",
+                 purpose = R.string.power_usage_summary_category_purpose,
 diff --git a/src/com/android/settings/localepicker/LocalePickerWithRegionActivity.java b/src/com/android/settings/localepicker/LocalePickerWithRegionActivity.java
 index ab5017868a3c17d2cdf95620f8c497c18fef3a99..c39a627aa5fa9c3880ebdd8e3b5a5c4277358e7d 100644
 --- a/src/com/android/settings/localepicker/LocalePickerWithRegionActivity.java
@@ -2689,10 +2726,10 @@ index 0000000000000000000000000000000000000000..cfab2512b6271d4bb26d1ca758a16cd2
 +}
 diff --git a/src/com/android/settings/tb132fu/Tb132fuUtils.java b/src/com/android/settings/tb132fu/Tb132fuUtils.java
 new file mode 100644
-index 0000000000000000000000000000000000000000..a0c706da4c7c527fff901d1dc7f202f80e984f18
+index 0000000000000000000000000000000000000000..1a190883905cbd6a99e00d976c44a9682270a9f7
 --- /dev/null
 +++ b/src/com/android/settings/tb132fu/Tb132fuUtils.java
-@@ -0,0 +1,46 @@
+@@ -0,0 +1,59 @@
 +/*
 + * Copyright (C) 2026 The Android Open Source Project
 + * SPDX-License-Identifier: Apache-2.0
@@ -2725,18 +2762,31 @@ index 0000000000000000000000000000000000000000..a0c706da4c7c527fff901d1dc7f202f8
 +
 +    /** Shows the release kernel identity while retaining the shared module ABI. */
 +    public static String getFormattedKernelVersion(Context context) {
-+        String incremental = Build.VERSION.INCREMENTAL;
-+        boolean maintenance = "PurePixel17.2.TB132FU.R9".equals(incremental);
-+        if (isTb132fu()
-+                && (maintenance || "PurePixel17.2.TB132FU.R8".equals(incremental))
-+                && "6.12.119-tb132fu-K1".equals(Os.uname().release)) {
-+            Locale locale = context.getResources().getConfiguration().getLocales().get(0);
-+            String buildDate = LocalDate.of(2026, 12, maintenance ? 4 : 3)
-+                    .format(DateTimeFormatter.ofLocalizedDate(FormatStyle.MEDIUM).withLocale(locale));
-+            String kernel = maintenance ? "6.12.119-tb132fu-K3" : "6.12.119-tb132fu-K2";
-+            return kernel + "\n" + buildDate;
++        if (!isTb132fu() || !"6.12.119-tb132fu-K1".equals(Os.uname().release)) {
++            return DeviceInfoUtils.getFormattedKernelVersion(context);
 +        }
-+        return DeviceInfoUtils.getFormattedKernelVersion(context);
++        final String kernel;
++        final int buildDay;
++        switch (Build.VERSION.INCREMENTAL) {
++            case "PurePixel17.2.TB132FU.R8":
++                kernel = "K2";
++                buildDay = 3;
++                break;
++            case "PurePixel17.2.TB132FU.R9":
++                kernel = "K3";
++                buildDay = 4;
++                break;
++            case "PurePixel17.2.TB132FU.R10":
++                kernel = "K4";
++                buildDay = 6;
++                break;
++            default:
++                return DeviceInfoUtils.getFormattedKernelVersion(context);
++        }
++        Locale locale = context.getResources().getConfiguration().getLocales().get(0);
++        String buildDate = LocalDate.of(2026, 12, buildDay)
++                .format(DateTimeFormatter.ofLocalizedDate(FormatStyle.MEDIUM).withLocale(locale));
++        return "6.12.119-tb132fu-" + kernel + "\n" + buildDate;
 +    }
 +}
 diff --git a/tests/robotests/src/com/android/settings/DisplaySettingsTest.java b/tests/robotests/src/com/android/settings/DisplaySettingsTest.java

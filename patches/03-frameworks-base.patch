@@ -1659,6 +1659,76 @@ index 0000000000000000000000000000000000000000..ab4f48f568a410ccc501a7961d023f72
 +        )
 +    }
 +}
+diff --git a/packages/SystemUI/multivalentTests/src/com/android/systemui/scene/ui/viewmodel/SceneContainerViewModelTest.kt b/packages/SystemUI/multivalentTests/src/com/android/systemui/scene/ui/viewmodel/SceneContainerViewModelTest.kt
+index 29753a3e6a0b372879f199919b09c3d5b7e6dfb6..5bcafb7b6d619860881ab49ff634c489d50222c0 100644
+--- a/packages/SystemUI/multivalentTests/src/com/android/systemui/scene/ui/viewmodel/SceneContainerViewModelTest.kt
++++ b/packages/SystemUI/multivalentTests/src/com/android/systemui/scene/ui/viewmodel/SceneContainerViewModelTest.kt
+@@ -18,6 +18,7 @@ package com.android.systemui.scene.ui.viewmodel
+ 
+ import android.platform.test.annotations.DisableFlags
+ import android.platform.test.annotations.EnableFlags
++import android.view.InputDevice
+ import android.view.MotionEvent
+ import android.view.MotionEvent.ACTION_DOWN
+ import android.view.MotionEvent.ACTION_OUTSIDE
+@@ -32,6 +33,7 @@ import com.android.systemui.Flags.FLAG_DUAL_SHADE
+ import com.android.systemui.Flags.FLAG_HIDE_NAVIGATION_BARS_ON_LOCKSCREEN_IF_BOUNCER_HAS_BACK_BUTTON
+ import com.android.systemui.SysuiTestCase
+ import com.android.systemui.accessibility.data.repository.fakeAccessibilityRepository
++import com.android.systemui.bouncer.domain.interactor.bouncerInteractor
+ import com.android.systemui.classifier.fakeFalsingManager
+ import com.android.systemui.desktop.domain.interactor.enableUsingDesktopStatusBar
+ import com.android.systemui.deviceentry.domain.interactor.deviceUnlockedInteractor
+@@ -422,6 +424,49 @@ class SceneContainerViewModelTest : SysuiTestCase() {
+             assertThat(fakePowerRepository.userTouchRegistered).isTrue()
+         }
+ 
++    @Test
++    fun lockscreenTouchDown_recordsSwipeOriginForBouncer() =
++        kosmos.runTest {
++            sceneInteractor.changeScene(Scenes.Lockscreen, "test")
++            runCurrent()
++
++            underTest.onMotionEvent(
++                mock {
++                    on { actionMasked } doReturn ACTION_DOWN
++                    on { isFromSource(InputDevice.SOURCE_TOUCHSCREEN) } doReturn true
++                    on { x } doReturn 1800f
++                }
++            )
++
++            assertThat(bouncerInteractor.lastRecordedLockscreenTouchPosition.value).isEqualTo(1800f)
++        }
++
++    @Test
++    fun lockscreenOtherInputOrBouncerTouch_keepsSwipeOrigin() =
++        kosmos.runTest {
++            sceneInteractor.changeScene(Scenes.Lockscreen, "test")
++            runCurrent()
++            bouncerInteractor.recordKeyguardTouchPosition(300f)
++            val nonTouchDown =
++                mock<MotionEvent> {
++                    on { actionMasked } doReturn ACTION_DOWN
++                    on { x } doReturn 1800f
++                }
++            underTest.onMotionEvent(nonTouchDown)
++            assertThat(bouncerInteractor.lastRecordedLockscreenTouchPosition.value).isEqualTo(300f)
++
++            sceneInteractor.showOverlay(Overlays.Bouncer, "test")
++            runCurrent()
++            underTest.onMotionEvent(
++                mock {
++                    on { actionMasked } doReturn ACTION_DOWN
++                    on { isFromSource(InputDevice.SOURCE_TOUCHSCREEN) } doReturn true
++                    on { x } doReturn 1800f
++                }
++            )
++            assertThat(bouncerInteractor.lastRecordedLockscreenTouchPosition.value).isEqualTo(300f)
++        }
++
+     @Test
+     fun userInputOnEmptySpace_insideEvent() =
+         kosmos.runTest {
 diff --git a/packages/SystemUI/multivalentTests/src/com/android/systemui/shade/NotificationPanelViewControllerTest.java b/packages/SystemUI/multivalentTests/src/com/android/systemui/shade/NotificationPanelViewControllerTest.java
 index 099f676b52df8d841579f66fcf37e98f24df36bd..8c92717aa48898cce0e4943c861e136c20d4cbcd 100644
 --- a/packages/SystemUI/multivalentTests/src/com/android/systemui/shade/NotificationPanelViewControllerTest.java
@@ -1868,6 +1938,18 @@ index 0000000000000000000000000000000000000000..8f436e2fd5ab39dc69da30cd830ef163
 +        android:fillColor="#FFFFFFFF"
 +        android:pathData="M18.37,2.29c-0.39,-0.39 -1.03,-0.39 -1.42,0L5.13,14.11 3,21l6.89,-2.13L21.71,7.05c0.39,-0.39 0.39,-1.03 0,-1.42L18.37,2.29zM8.84,17.1l-2.72,0.84 0.84,-2.72 8.93,-8.93 1.88,1.88 -8.93,8.93zM19.18,6.76L17.3,4.88l0.36,-0.36 1.88,1.88 -0.36,0.36z" />
 +</vector>
+diff --git a/packages/SystemUI/res/layout/keyguard_status_bar.xml b/packages/SystemUI/res/layout/keyguard_status_bar.xml
+index 50963b94599cab167f2ce8416459bb4ed59b9c00..be5d8bce3affabf7faf31ea38d06c9216bcf025d 100644
+--- a/packages/SystemUI/res/layout/keyguard_status_bar.xml
++++ b/packages/SystemUI/res/layout/keyguard_status_bar.xml
+@@ -62,6 +62,7 @@
+         <ImageView android:id="@+id/multi_user_avatar"
+             android:layout_width="@dimen/multi_user_avatar_keyguard_size"
+             android:layout_height="@dimen/multi_user_avatar_keyguard_size"
++            android:layout_marginStart="@dimen/status_bar_user_chip_end_margin"
+             android:layout_gravity="center"
+             android:scaleType="centerInside"/>
+     </LinearLayout>
 diff --git a/packages/SystemUI/res/values/config.xml b/packages/SystemUI/res/values/config.xml
 index bc3f3ca857f8ee3d191731956a8d9b88a35d4af6..4d57c85736cf693495780486cf9b621b99d56933 100644
 --- a/packages/SystemUI/res/values/config.xml
@@ -2473,7 +2555,7 @@ index c3533f42b64749e4b682049f8b7a06da93982854..e87fd6cee89b4381e0c3f927879755c3
          mTimeTickScheduled = false;
          scheduleTimeTick();
 diff --git a/packages/SystemUI/src/com/android/systemui/keyguard/KeyguardViewMediator.java b/packages/SystemUI/src/com/android/systemui/keyguard/KeyguardViewMediator.java
-index b35d51454343b330c19f23802951dc362f02ccce..bc10549831c987a8964c4f875b4fb6d8bab4354a 100644
+index b35d51454343b330c19f23802951dc362f02ccce..4627cea741aea37271c2212059fd5fd36b6e73f0 100644
 --- a/packages/SystemUI/src/com/android/systemui/keyguard/KeyguardViewMediator.java
 +++ b/packages/SystemUI/src/com/android/systemui/keyguard/KeyguardViewMediator.java
 @@ -70,6 +70,7 @@ import android.media.AudioAttributes;
@@ -2484,7 +2566,112 @@ index b35d51454343b330c19f23802951dc362f02ccce..bc10549831c987a8964c4f875b4fb6d8
  import android.os.Bundle;
  import android.os.DeadObjectException;
  import android.os.Handler;
-@@ -3238,7 +3239,10 @@ public class KeyguardViewMediator implements CoreStartable,
+@@ -147,6 +148,7 @@ import com.android.systemui.classifier.FalsingCollector;
+ import com.android.systemui.communal.ui.viewmodel.CommunalTransitionViewModel;
+ import com.android.systemui.dagger.qualifiers.Application;
+ import com.android.systemui.dagger.qualifiers.UiBackground;
++import com.android.systemui.deviceentry.domain.interactor.DeviceEntryInteractor;
+ import com.android.systemui.dreams.DreamOverlayStateController;
+ import com.android.systemui.dreams.ui.viewmodel.DreamViewModel;
+ import com.android.systemui.dump.DumpManager;
+@@ -372,6 +374,7 @@ public class KeyguardViewMediator implements CoreStartable,
+     private final Lazy<NotificationShadeDepthController> mNotificationShadeDepthController;
+     private final Lazy<ShadeController> mShadeController;
+     private final Lazy<LegacySceneInteractor> mSceneInteractor;
++    private final Lazy<DeviceEntryInteractor> mDeviceEntryInteractor;
+     private final Lazy<AlternateBouncerInteractor> mAlternateBouncerInteractor;
+     /*
+      * Records the user id on request to go away, for validation when WM calls back to start the
+@@ -532,6 +535,8 @@ public class KeyguardViewMediator implements CoreStartable,
+     private int mUnlockSoundId;
+     private int mTrustedSoundId;
+     private int mLockSoundStreamId;
++    private int mSceneSoundUserId = UserHandle.USER_NULL;
++    private Boolean mSceneDeviceEntered;
+     private final float mPowerButtonY;
+     private final float mWindowCornerRadius;
+ 
+@@ -1715,6 +1720,7 @@ public class KeyguardViewMediator implements CoreStartable,
+             WindowManagerOcclusionManager wmOcclusionManager,
+             Optional<UiLatencyStatsManager> uiLatencyStatsManager,
+             Lazy<LegacySceneInteractor> sceneInteractor,
++            Lazy<DeviceEntryInteractor> deviceEntryInteractor,
+             Lazy<AlternateBouncerInteractor> alternateBouncerInteractor) {
+         mContext = context;
+         mUserTracker = userTracker;
+@@ -1757,6 +1763,7 @@ public class KeyguardViewMediator implements CoreStartable,
+         mKeyguardInteractor = keyguardInteractor;
+         mTransitionBootInteractor = transitionBootInteractor;
+         mSceneInteractor = sceneInteractor;
++        mDeviceEntryInteractor = deviceEntryInteractor;
+         mAlternateBouncerInteractor = alternateBouncerInteractor;
+ 
+         mStatusBarStateController = statusBarStateController;
+@@ -1909,6 +1916,10 @@ public class KeyguardViewMediator implements CoreStartable,
+         synchronized (this) {
+             setupLocked();
+         }
++        if (usesSceneKeyguardSounds()) {
++            mJavaAdapter.alwaysCollectFlow(
++                    mDeviceEntryInteractor.get().isDeviceEntered(), this::onSceneDeviceEntryChanged);
++        }
+     }
+ 
+     /**
+@@ -2004,7 +2015,7 @@ public class KeyguardViewMediator implements CoreStartable,
+                 setPendingLock(true);
+             }
+ 
+-            if (mPendingLock) {
++            if (mPendingLock && !usesSceneKeyguardSounds()) {
+                 playSounds(true);
+             }
+         }
+@@ -3201,6 +3212,43 @@ public class KeyguardViewMediator implements CoreStartable,
+         Trace.endSection();
+     }
+ 
++    private boolean usesSceneKeyguardSounds() {
++        return "TB132FU".equalsIgnoreCase(Build.DEVICE)
++                && SceneContainerFlag.isEnabled()
++                && !com.android.systemui.Flags.playKeyguardSoundsInFlexiglass();
++    }
++
++    private synchronized void onSceneDeviceEntryChanged(boolean entered) {
++        final int userId = mSelectedUserInteractor.getSelectedUserId();
++        if (mUserTracker.isUserSwitching()) {
++            mSceneSoundUserId = UserHandle.USER_NULL;
++            mSceneDeviceEntered = null;
++            return;
++        }
++        if (mSceneSoundUserId != userId) {
++            mSceneSoundUserId = userId;
++            mSceneDeviceEntered = entered;
++            return;
++        }
++        if (mSceneDeviceEntered == null || mSceneDeviceEntered == entered) {
++            mSceneDeviceEntered = entered;
++            return;
++        }
++        mSceneDeviceEntered = entered;
++        if (shouldWaitForProvisioning() || mLockPatternUtils.isLockScreenDisabled(userId)) {
++            return;
++        }
++
++        // The scene can finish dismissing keyguard before a remote exit animation runs.
++        if (entered) {
++            if (!mGoingToSleep && TelephonyManager.EXTRA_STATE_IDLE.equals(mPhoneState)) {
++                playSounds(false);
++            }
++        } else if (!mLockLater && !mPM.isInteractive()) {
++            playSounds(true);
++        }
++    }
++
+     private void playSounds(boolean locked) {
+         if (isMultisensoryUnlockSoundEnabled() && !locked) return;
+ 
+@@ -3238,7 +3286,10 @@ public class KeyguardViewMediator implements CoreStartable,
      }
  
      private boolean isMultisensoryUnlockSoundEnabled() {
@@ -2494,6 +2681,43 @@ index b35d51454343b330c19f23802951dc362f02ccce..bc10549831c987a8964c4f875b4fb6d8
 +        return !"TB132FU".equalsIgnoreCase(Build.DEVICE)
 +                && android.os.multisensory.Flags.enableMultisensoryFeedback()
                  && com.android.systemui.Flags.useMultisensoryManagerFeedback();
+     }
+ 
+@@ -3792,7 +3843,7 @@ public class KeyguardViewMediator implements CoreStartable,
+         if (DEBUG) Log.d(TAG, "onKeyguardExitFinished()");
+         // only play "unlock" noises if not on a call (since the incall UI
+         // disables the keyguard)
+-        if (TelephonyManager.EXTRA_STATE_IDLE.equals(mPhoneState)) {
++        if (!usesSceneKeyguardSounds() && TelephonyManager.EXTRA_STATE_IDLE.equals(mPhoneState)) {
+             playSounds(false);
+         }
+ 
+diff --git a/packages/SystemUI/src/com/android/systemui/keyguard/dagger/KeyguardModule.java b/packages/SystemUI/src/com/android/systemui/keyguard/dagger/KeyguardModule.java
+index 0f04a6a7c22995d27e9d3a4b64c982f26e348f13..c585df909dce5d60604857f4980244b7a8a579c0 100644
+--- a/packages/SystemUI/src/com/android/systemui/keyguard/dagger/KeyguardModule.java
++++ b/packages/SystemUI/src/com/android/systemui/keyguard/dagger/KeyguardModule.java
+@@ -51,6 +51,7 @@ import com.android.systemui.dagger.SysUISingleton;
+ import com.android.systemui.dagger.qualifiers.Application;
+ import com.android.systemui.dagger.qualifiers.Main;
+ import com.android.systemui.dagger.qualifiers.UiBackground;
++import com.android.systemui.deviceentry.domain.interactor.DeviceEntryInteractor;
+ import com.android.systemui.dreams.DreamOverlayStateController;
+ import com.android.systemui.dreams.ui.viewmodel.DreamViewModel;
+ import com.android.systemui.dump.DumpManager;
+@@ -193,6 +194,7 @@ public interface KeyguardModule {
+             WindowManagerOcclusionManager windowManagerOcclusionManager,
+             Optional<UiLatencyStatsManager> uiLatencyStatsManager,
+             Lazy<LegacySceneInteractor> sceneInteractor,
++            Lazy<DeviceEntryInteractor> deviceEntryInteractor,
+             Lazy<AlternateBouncerInteractor> alternateBouncerInteractor) {
+         return new KeyguardViewMediator(
+                 context,
+@@ -247,6 +249,7 @@ public interface KeyguardModule {
+                 windowManagerOcclusionManager,
+                 uiLatencyStatsManager,
+                 sceneInteractor,
++                deviceEntryInteractor,
+                 alternateBouncerInteractor);
      }
  
 diff --git a/packages/SystemUI/src/com/android/systemui/keyguard/data/repository/LightRevealScrimRepository.kt b/packages/SystemUI/src/com/android/systemui/keyguard/data/repository/LightRevealScrimRepository.kt
@@ -2776,10 +3000,18 @@ index a978941a10eeb3561ce4b80fd396a893ea22393c..5502a26d9ddf7e567bf68b41a291a544
      }
  
 diff --git a/packages/SystemUI/src/com/android/systemui/scene/ui/viewmodel/SceneContainerViewModel.kt b/packages/SystemUI/src/com/android/systemui/scene/ui/viewmodel/SceneContainerViewModel.kt
-index 689ccc5124c1eb21c53a9348091c018ccb03845b..77309962729219bacb8603d157dd6afac1ce5a50 100644
+index 689ccc5124c1eb21c53a9348091c018ccb03845b..c14d531b9b04ce108b6b4e59705f75606ead38a3 100644
 --- a/packages/SystemUI/src/com/android/systemui/scene/ui/viewmodel/SceneContainerViewModel.kt
 +++ b/packages/SystemUI/src/com/android/systemui/scene/ui/viewmodel/SceneContainerViewModel.kt
-@@ -39,6 +39,8 @@ import com.android.systemui.keyguard.shared.model.KeyguardState
+@@ -17,6 +17,7 @@
+ package com.android.systemui.scene.ui.viewmodel
+ 
+ import android.annotation.StringRes
++import android.view.InputDevice
+ import android.view.MotionEvent
+ import android.view.WindowInsetsController
+ import androidx.core.view.WindowInsetsCompat
+@@ -39,6 +40,8 @@ import com.android.systemui.keyguard.shared.model.KeyguardState
  import com.android.systemui.keyguard.ui.viewmodel.LightRevealScrimViewModel
  import com.android.systemui.lifecycle.HydratedActivatable
  import com.android.systemui.navigation.domain.interactor.NavigationInteractor
@@ -2788,7 +3020,7 @@ index 689ccc5124c1eb21c53a9348091c018ccb03845b..77309962729219bacb8603d157dd6afa
  import com.android.systemui.power.domain.interactor.PowerInteractor
  import com.android.systemui.qs.panels.ui.viewmodel.AnimateQsTilesViewModel
  import com.android.systemui.res.R
-@@ -51,6 +53,7 @@ import com.android.systemui.scene.shared.model.Scenes
+@@ -51,6 +54,7 @@ import com.android.systemui.scene.shared.model.Scenes
  import com.android.systemui.scene.shared.model.TransitionKeys
  import com.android.systemui.scene.ui.composable.Overlay
  import com.android.systemui.shade.ShadeDisplayAware
@@ -2796,7 +3028,7 @@ index 689ccc5124c1eb21c53a9348091c018ccb03845b..77309962729219bacb8603d157dd6afa
  import com.android.systemui.shade.domain.interactor.ShadeModeInteractor
  import com.android.systemui.statusbar.core.StatusBarForDesktop
  import com.android.systemui.statusbar.domain.interactor.RemoteInputInteractor
-@@ -80,6 +83,8 @@ constructor(
+@@ -80,6 +84,8 @@ constructor(
      private val powerInteractor: PowerInteractor,
      private val onBootTransitionInteractor: OnBootTransitionInteractor,
      private val shadeModeInteractor: ShadeModeInteractor,
@@ -2805,7 +3037,7 @@ index 689ccc5124c1eb21c53a9348091c018ccb03845b..77309962729219bacb8603d157dd6afa
      private val notificationContainerInteractor: NotificationContainerInteractor,
      private val remoteInputInteractor: RemoteInputInteractor,
      private val navigationBarVisibilityInteractor: NavigationBarVisibilityInteractor,
-@@ -222,6 +227,31 @@ constructor(
+@@ -222,6 +228,31 @@ constructor(
                  override fun onMotionEventComplete() {
                      this@SceneContainerViewModel.onMotionEventComplete()
                  }
@@ -2837,7 +3069,23 @@ index 689ccc5124c1eb21c53a9348091c018ccb03845b..77309962729219bacb8603d157dd6afa
              }
          )
  
-@@ -571,6 +601,13 @@ constructor(
+@@ -260,6 +291,15 @@ constructor(
+     fun onMotionEvent(event: MotionEvent) {
+         powerInteractor.onUserTouch()
+         falsingInteractor.onTouchEvent(event)
++        if (
++            event.actionMasked == MotionEvent.ACTION_DOWN &&
++                event.isFromSource(InputDevice.SOURCE_TOUCHSCREEN) &&
++                currentScene == Scenes.Lockscreen &&
++                sceneInteractor.currentOverlays.value.isEmpty()
++        ) {
++            // Record the swipe origin before the bouncer overlay enters the hierarchy.
++            bouncerInteractor.get().recordKeyguardTouchPosition(event.x)
++        }
+         if (
+             event.actionMasked == MotionEvent.ACTION_UP ||
+                 event.actionMasked == MotionEvent.ACTION_CANCEL
+@@ -571,6 +611,13 @@ constructor(
  
      /** Defines interface for classes that can handle externally-reported [MotionEvent]s. */
      interface MotionEventHandler {
@@ -4483,6 +4731,106 @@ index 0000000000000000000000000000000000000000..4af7e58f68604ec345e1a77e24bc04ca
 +                && device.supportsSource(InputDevice.SOURCE_TOUCHPAD);
 +    }
 +}
+diff --git a/packages/SystemUI/src/com/android/systemui/volume/dialog/VolumeDialog.kt b/packages/SystemUI/src/com/android/systemui/volume/dialog/VolumeDialog.kt
+index f2bde6f6d3535d0c7af619f716a42bd43145e286..4ea8469d74839821f9c2dd99711111865380c228 100644
+--- a/packages/SystemUI/src/com/android/systemui/volume/dialog/VolumeDialog.kt
++++ b/packages/SystemUI/src/com/android/systemui/volume/dialog/VolumeDialog.kt
+@@ -17,6 +17,7 @@
+ package com.android.systemui.volume.dialog
+ 
+ import android.content.Context
++import android.os.Build
+ import android.os.Bundle
+ import android.view.Gravity
+ import android.view.MotionEvent
+@@ -29,6 +30,7 @@ import com.android.app.tracing.coroutines.coroutineScopeTraced
+ import com.android.systemui.dagger.qualifiers.Application
+ import com.android.systemui.lifecycle.repeatWhenAttached
+ import com.android.systemui.res.R
++import com.android.systemui.shared.system.BlurUtils.isVolumeAndPowerBlurEnabled
+ import com.android.systemui.volume.Events
+ import com.android.systemui.volume.dialog.dagger.factory.VolumeDialogComponentFactory
+ import com.android.systemui.volume.dialog.domain.interactor.VolumeDialogVisibilityInteractor
+@@ -37,6 +39,10 @@ import dagger.assisted.AssistedFactory
+ import dagger.assisted.AssistedInject
+ import kotlinx.coroutines.awaitCancellation
+ 
++/** The TB132FU backdrop blur can force hardware video into GPU composition. */
++internal fun useCompactVolumeBackdropBlur(isVertical: Boolean): Boolean =
++    isVertical && !Build.DEVICE.equals("TB132FU", ignoreCase = true) && isVolumeAndPowerBlurEnabled()
++
+ sealed interface VolumeDialogAnimation {
+ 
+     data object Spring : VolumeDialogAnimation
+diff --git a/packages/SystemUI/src/com/android/systemui/volume/dialog/ringer/ui/viewmodel/VolumeDialogRingerDrawerViewModel.kt b/packages/SystemUI/src/com/android/systemui/volume/dialog/ringer/ui/viewmodel/VolumeDialogRingerDrawerViewModel.kt
+index 5f27931c206ef573329944d7c2a2d1aa3c75b167..3fe2f1eb1cc0fa002fae51245362c517e5543820 100644
+--- a/packages/SystemUI/src/com/android/systemui/volume/dialog/ringer/ui/viewmodel/VolumeDialogRingerDrawerViewModel.kt
++++ b/packages/SystemUI/src/com/android/systemui/volume/dialog/ringer/ui/viewmodel/VolumeDialogRingerDrawerViewModel.kt
+@@ -33,7 +33,6 @@ import com.android.settingslib.volume.shared.model.RingerMode
+ import com.android.systemui.dagger.qualifiers.Application
+ import com.android.systemui.dagger.qualifiers.Background
+ import com.android.systemui.res.R
+-import com.android.systemui.shared.system.BlurUtils.isVolumeAndPowerBlurEnabled
+ import com.android.systemui.statusbar.VibratorHelper
+ import com.android.systemui.statusbar.policy.ConfigurationController
+ import com.android.systemui.statusbar.policy.onConfigChanged
+@@ -47,6 +46,7 @@ import com.android.systemui.volume.dialog.ringer.domain.VolumeDialogRingerIntera
+ import com.android.systemui.volume.dialog.ringer.shared.model.VolumeDialogRingerModel
+ import com.android.systemui.volume.dialog.shared.VolumeDialogLogger
+ import com.android.systemui.volume.dialog.ui.VolumeDialogUiEvent
++import com.android.systemui.volume.dialog.useCompactVolumeBackdropBlur
+ import javax.inject.Inject
+ import kotlinx.coroutines.CoroutineDispatcher
+ import kotlinx.coroutines.CoroutineScope
+@@ -82,13 +82,10 @@ constructor(
+     private val expandedAudioTileDetailsFeatureInteractor: ExpandedAudioTileDetailsFeatureInteractor,
+ ) {
+ 
+-    private val isVolumeAndPowerBlurEnabled = isVolumeAndPowerBlurEnabled()
+-
+     // Use horizontal volume dialog if the audio tile details view is enabled
+     val isVolumeDialogVertical = !expandedAudioTileDetailsFeatureInteractor.isEnabled()
+ 
+-    // Show blur if the flag is enabled and the volume dialog is vertical
+-    val showBlur = isVolumeAndPowerBlurEnabled && isVolumeDialogVertical
++    val showBlur = useCompactVolumeBackdropBlur(isVolumeDialogVertical)
+ 
+     private val drawerState = MutableStateFlow<RingerDrawerState>(RingerDrawerState.Initial)
+     private val orientation: StateFlow<Int> =
+diff --git a/packages/SystemUI/src/com/android/systemui/volume/dialog/sliders/ui/viewmodel/VolumeDialogSlidersViewModel.kt b/packages/SystemUI/src/com/android/systemui/volume/dialog/sliders/ui/viewmodel/VolumeDialogSlidersViewModel.kt
+index 37bbb2b20a613a91fe56c7a62e16c2501adde236..f787ba6d903104d25b4d33be05994248447db031 100644
+--- a/packages/SystemUI/src/com/android/systemui/volume/dialog/sliders/ui/viewmodel/VolumeDialogSlidersViewModel.kt
++++ b/packages/SystemUI/src/com/android/systemui/volume/dialog/sliders/ui/viewmodel/VolumeDialogSlidersViewModel.kt
+@@ -16,13 +16,13 @@
+ 
+ package com.android.systemui.volume.dialog.sliders.ui.viewmodel
+ 
+-import com.android.systemui.shared.system.BlurUtils.isVolumeAndPowerBlurEnabled
+ import com.android.systemui.volume.dialog.dagger.scope.VolumeDialog
+ import com.android.systemui.volume.dialog.dagger.scope.VolumeDialogScope
+ import com.android.systemui.volume.dialog.domain.interactor.ExpandedAudioTileDetailsFeatureInteractor
+ import com.android.systemui.volume.dialog.shared.VolumeDialogLogger
+ import com.android.systemui.volume.dialog.sliders.dagger.VolumeDialogSliderComponent
+ import com.android.systemui.volume.dialog.sliders.domain.interactor.VolumeDialogSlidersInteractor
++import com.android.systemui.volume.dialog.useCompactVolumeBackdropBlur
+ import javax.inject.Inject
+ import kotlinx.coroutines.CoroutineScope
+ import kotlinx.coroutines.flow.Flow
+@@ -42,13 +42,10 @@ constructor(
+     private val expandedAudioTileDetailsFeatureInteractor: ExpandedAudioTileDetailsFeatureInteractor,
+ ) {
+ 
+-    private val isVolumeAndPowerBlurEnabled = isVolumeAndPowerBlurEnabled()
+-
+     // Use horizontal volume dialog if the audio tile details view is enabled
+     val isVolumeDialogVertical = !expandedAudioTileDetailsFeatureInteractor.isEnabled()
+ 
+-    // Show blur if the flag is enabled and the volume dialog is vertical
+-    val showBlur = isVolumeAndPowerBlurEnabled && isVolumeDialogVertical
++    val showBlur = useCompactVolumeBackdropBlur(isVolumeDialogVertical)
+ 
+     val sliders: Flow<VolumeDialogSliderUiModel> =
+         slidersInteractor.sliders
 diff --git a/packages/SystemUI/src/com/google/android/systemui/power/batteryhealth/HealthService.java b/packages/SystemUI/src/com/google/android/systemui/power/batteryhealth/HealthService.java
 new file mode 100644
 index 0000000000000000000000000000000000000000..58e4a113421fe7a76788d15e63eca20d16de360b
@@ -4568,6 +4916,18 @@ index 5ae29db35463b0e4476cff829b2cb87c0e1e500a..72f808dc685df9282a75f01cdde532db
  import static org.mockito.ArgumentMatchers.any;
  import static org.mockito.ArgumentMatchers.anyBoolean;
  import static org.mockito.ArgumentMatchers.anyFloat;
+diff --git a/packages/SystemUI/tests/src/com/android/systemui/keyguard/KeyguardViewMediatorTest.java b/packages/SystemUI/tests/src/com/android/systemui/keyguard/KeyguardViewMediatorTest.java
+index 4cdae513464b3a853f8167a8e5ef1dc7178127ac..ab781dd262f88a11d3d71c681ebc0d3bfe5974cc 100644
+--- a/packages/SystemUI/tests/src/com/android/systemui/keyguard/KeyguardViewMediatorTest.java
++++ b/packages/SystemUI/tests/src/com/android/systemui/keyguard/KeyguardViewMediatorTest.java
+@@ -1936,6 +1936,7 @@ public class KeyguardViewMediatorTest extends SysuiTestCase {
+                         mock(WindowManagerOcclusionManager.class),
+                         Optional.of(mUiLatencyStatsManager),
+                         mKosmos::getSceneInteractor,
++                        mKosmos::getDeviceEntryInteractor,
+                         mKosmos::getAlternateBouncerInteractor) {
+ 
+                     @Override
 diff --git a/packages/SystemUI/tests/src/com/android/systemui/statusbar/LightRevealScrimTest.kt b/packages/SystemUI/tests/src/com/android/systemui/statusbar/LightRevealScrimTest.kt
 index caef7f76af01b37562abda878104ea0b965d93cc..4d6785ad087bee9f7f03b4af0e8ecf237daf7702 100644
 --- a/packages/SystemUI/tests/src/com/android/systemui/statusbar/LightRevealScrimTest.kt
