@@ -2726,10 +2726,10 @@ index 0000000000000000000000000000000000000000..cfab2512b6271d4bb26d1ca758a16cd2
 +}
 diff --git a/src/com/android/settings/tb132fu/Tb132fuUtils.java b/src/com/android/settings/tb132fu/Tb132fuUtils.java
 new file mode 100644
-index 0000000000000000000000000000000000000000..83545a37f79c68a9a27dccf556ef3b9ded6390c1
+index 0000000000000000000000000000000000000000..63e46fc65692daf766bb068f9ff1881ac51ffcf4
 --- /dev/null
 +++ b/src/com/android/settings/tb132fu/Tb132fuUtils.java
-@@ -0,0 +1,63 @@
+@@ -0,0 +1,67 @@
 +/*
 + * Copyright (C) 2026 The Android Open Source Project
 + * SPDX-License-Identifier: Apache-2.0
@@ -2783,6 +2783,10 @@ index 0000000000000000000000000000000000000000..83545a37f79c68a9a27dccf556ef3b9d
 +            case "PurePixel17.2.TB132FU.R11":
 +                kernel = "K5";
 +                buildDay = 8;
++                break;
++            case "PurePixel17.2.TB132FU.R12":
++                kernel = "K6";
++                buildDay = 10;
 +                break;
 +            default:
 +                return DeviceInfoUtils.getFormattedKernelVersion(context);

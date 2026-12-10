@@ -5,7 +5,7 @@ frameworks/base	https://android.googlesource.com/platform/frameworks/base	008444
 frameworks/native	https://android.googlesource.com/platform/frameworks/native	593e3052380a5890d9c5fcefcda1e7275f6a2c01	-	36d4bd51ccdd58e96d86537211a4839576c76d41	patches/04-frameworks-native.patch
 hardware/interfaces	https://android.googlesource.com/platform/hardware/interfaces	ad6c3f901a7d9bcd7129c59c6b2bd59348c8e356	-	6d076f74ec9ee89181480755a4026c47c359d51c	patches/05-hardware-interfaces.patch
 kernel/configs	https://android.googlesource.com/kernel/configs	0fa04baabcdbb9583a8441936679932a81b325de	-	12b9fed31ef08d77e472c3ac56e3d8ac1fdf3fb2	patches/06-kernel-configs.patch
-packages/apps/Settings	https://android.googlesource.com/platform/packages/apps/Settings	b4105a769c098f3a9e80f4f97487cde1118c9ffd	-	b5cedea4aa963f38374a1b3cd8e3a85ba42c14c5	patches/07-packages-apps-Settings.patch
+packages/apps/Settings	https://android.googlesource.com/platform/packages/apps/Settings	b4105a769c098f3a9e80f4f97487cde1118c9ffd	-	b4544577f4d7f96e8ed761526956861a7d6f7dd6	patches/07-packages-apps-Settings.patch
 packages/modules/Bluetooth	https://android.googlesource.com/platform/packages/modules/Bluetooth	7b79fed755a8431b61c86e899833e188a9999aba	-	8024a0c7875bd65abab73afa98479645eafb6880	patches/08-packages-modules-Bluetooth.patch
 packages/modules/Connectivity	https://android.googlesource.com/platform/packages/modules/Connectivity	0aadd7d299818ab59e0b8e231dd280e5bf214e2e	-	50ba5e223258498da8afefb4d7c9c37247f307f5	patches/09-packages-modules-Connectivity.patch
 system/apex	https://android.googlesource.com/platform/system/apex	2e7861eee6cf9b6621b9ed7b87604e234e98aa9e	2e7861eee6cf9b6621b9ed7b87604e234e98aa9e	54e32368d9d87805dc50049cb3a839bd29e8690b	NONE
