@@ -52,6 +52,50 @@ index 0000000000000000000000000000000000000000..20c7fb1fca0e63d07d9039cf5c16d9d0
 +        android:fillColor="@android:color/white"
 +        android:pathData="M19,1L5,1C3.34,1 2,2.34 2,4v16c0,1.66 1.34,3 3,3h14c1.66,0 3,-1.34 3,-3L22,4c0,-1.66 -1.34,-3 -3,-3zM12,21c-0.83,0 -1.5,-0.67 -1.5,-1.5S11.17,18 12,18s1.5,0.67 1.5,1.5S12.83,21 12,21zM20,16L4,16L4,4h16v12z" />
 +</vector>
+diff --git a/res/layout/tb132fu_vibrant_preview.xml b/res/layout/tb132fu_vibrant_preview.xml
+new file mode 100644
+index 0000000000000000000000000000000000000000..5fb66642e5c4d497cc8c56c0aa41a005e58fe377
+--- /dev/null
++++ b/res/layout/tb132fu_vibrant_preview.xml
+@@ -0,0 +1,38 @@
++<?xml version="1.0" encoding="utf-8"?>
++<!-- SPDX-License-Identifier: Apache-2.0 -->
++<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
++    android:layout_width="match_parent"
++    android:layout_height="wrap_content"
++    android:orientation="vertical"
++    android:paddingHorizontal="28dp">
++    <ImageView
++        android:id="@+id/tb132fu_vibrant_image"
++        android:layout_width="match_parent"
++        android:layout_height="136dp"
++        android:layout_marginTop="8dp"
++        android:background="@drawable/hdr_brightness_setting_preview_background"
++        android:clipToOutline="true"
++        android:contentDescription="@null"
++        android:scaleType="centerCrop"
++        android:src="@drawable/mountain_lake" />
++    <LinearLayout
++        android:layout_width="match_parent"
++        android:layout_height="wrap_content"
++        android:gravity="center_vertical"
++        android:orientation="horizontal">
++        <TextView
++            android:id="@+id/tb132fu_vibrant_label"
++            android:layout_width="0dp"
++            android:layout_weight="1"
++            android:layout_height="wrap_content"
++            android:text="@string/tb132fu_vibrant_sdr_preview"
++            android:textAppearance="?android:attr/textAppearanceSmall" />
++        <Button
++            android:id="@+id/tb132fu_vibrant_toggle"
++            style="?android:attr/borderlessButtonStyle"
++            android:minHeight="48dp"
++            android:layout_width="wrap_content"
++            android:layout_height="wrap_content"
++            android:text="@string/tb132fu_vibrant_show_hdr" />
++    </LinearLayout>
++</LinearLayout>
 diff --git a/res/values/arrays.xml b/res/values/arrays.xml
 index 88e9287e5eeec50a4c8bdda1c6a1b91b1ef4456d..66848739123940fb408e4b529d3d949f89a4b3f5 100644
 --- a/res/values/arrays.xml
@@ -120,7 +164,7 @@ index b02aa99b7077d87081f895a9ad345b5eda8dcd85..8e83d877f6f130c005c285afc6e089d8
      <string name="power_usage_summary_screen_purpose" translatable="false">Allows users to monitor current battery level and status, view detailed usage statistics, and manage power-saving and battery health features such as Battery Saver and Adaptive Charging.</string>
      <string name="power_background_usage_details_screen_purpose" translatable="false">Displays battery usage details for the selected app and allows users to manage its background power consumption modes. This can be optimized based on usage, unrestricted which will use more battery, or disabled entirely which may cause apps to not work as expected. For example, notifications may be delayed.</string>
 diff --git a/res/values/strings.xml b/res/values/strings.xml
-index 3eb8dbdb95f1557ed5d3c439797c52ea17c41a18..9a46fa37f19847f66de77a08a429b10430a6d796 100644
+index 3eb8dbdb95f1557ed5d3c439797c52ea17c41a18..b4bf148e0e105df1b03c2b905299552d5a108a96 100644
 --- a/res/values/strings.xml
 +++ b/res/values/strings.xml
 @@ -3309,6 +3309,10 @@
@@ -200,13 +244,18 @@ index 3eb8dbdb95f1557ed5d3c439797c52ea17c41a18..9a46fa37f19847f66de77a08a429b104
      <!-- SD card & phone storage settings summary. Displayed when the total memory usage is being calculated. Will be replaced with a number like "12.3 GB" when finished calucating. [CHAR LIMIT=30] -->
      <string name="memory_calculating_size">Calculating\u2026</string>
  
-@@ -16922,4 +16978,22 @@
+@@ -16922,4 +16978,29 @@
      <string name="ras_store_description_text">This app store is registered with Android and can install and manage apps on your device. Any app reviews, downloads and updates are managed by the developer.</string>
      <!-- Learn more text shown on the footer link for registered app stores. [CHAR LIMIT=60] -->
      <string name="ras_store_learn_more_text">Learn more about registered app stores</string>
 +
 +    <!-- Lenovo TB132FU controls integrated into standard Settings pages. -->
 +    <string name="tb132fu_dt2w_title">Double-tap to wake</string>
++    <string name="tb132fu_touch_duration_title">Touch vibration length</string>
++    <string name="tb132fu_touch_duration_summary"><xliff:g id="duration" example="36 ms">%1$s</xliff:g> · Applies to taps and keyboards using system feedback</string>
++    <string name="tb132fu_touch_duration_ms"><xliff:g id="milliseconds" example="36">%1$d</xliff:g> ms</string>
++    <string name="tb132fu_touch_duration_shortest">Shortest</string>
++    <string name="tb132fu_touch_duration_default">System default</string>
 +    <string name="tb132fu_aod_schedule_purpose">Control when Always-on display is shown</string>
 +    <string name="tb132fu_aod_schedule_title">Show AOD during the day</string>
 +    <string name="tb132fu_aod_schedule_summary">Show AOD from sunrise to sunset and hide it overnight</string>
@@ -222,7 +271,128 @@ index 3eb8dbdb95f1557ed5d3c439797c52ea17c41a18..9a46fa37f19847f66de77a08a429b104
 +    <string name="tb132fu_pogo_attached">Connected · Tap for settings</string>
 +    <string name="tb132fu_pogo_detached">Not connected · Tap for settings</string>
 +    <string name="tb132fu_pogo_settings_unavailable">Keyboard and touchpad settings are not available</string>
++    <string name="tb132fu_auto_desktop_title">Auto desktop mode with keyboard</string>
++    <string name="tb132fu_auto_desktop_summary">Switch to desktop mode automatically with the keyboard cover or compatible peripherals</string>
  </resources>
+diff --git a/res/values/tb132fu_color_management.xml b/res/values/tb132fu_color_management.xml
+new file mode 100644
+index 0000000000000000000000000000000000000000..efed3b8d801de009d2effbbea1c9c0ff20a0b70f
+--- /dev/null
++++ b/res/values/tb132fu_color_management.xml
+@@ -0,0 +1,21 @@
++<?xml version="1.0" encoding="utf-8"?>
++<!-- Licensed under the Apache License, Version 2.0 -->
++<resources xmlns:xliff="urn:oasis:names:tc:xliff:document:1.2">
++    <string name="tb132fu_color_management_title">Color management</string>
++    <string name="tb132fu_color_management_summary"><xliff:g id="mode" example="sRGB">%1$s</xliff:g> · Applies to SDR on the tablet screen</string>
++    <string name="tb132fu_color_management_keywords">color space, wide color gamut, sRGB, Display P3, native</string>
++    <string name="tb132fu_color_management_auto">Managed (match content)</string>
++    <string name="tb132fu_color_management_native">Panel native</string>
++    <string-array name="tb132fu_color_management_entries" translatable="false">
++        <item>@string/tb132fu_color_management_auto</item>
++        <item>@string/tb132fu_color_management_native</item>
++        <item>sRGB</item>
++        <item>Display P3</item>
++    </string-array>
++    <string-array name="tb132fu_color_management_values" translatable="false">
++        <item>0</item>
++        <item>2</item>
++        <item>256</item>
++        <item>257</item>
++    </string-array>
++</resources>
+diff --git a/res/values/tb132fu_dolby.xml b/res/values/tb132fu_dolby.xml
+new file mode 100644
+index 0000000000000000000000000000000000000000..e56e8d446aec6f2bb55d52bedb1a6c8540865526
+--- /dev/null
++++ b/res/values/tb132fu_dolby.xml
+@@ -0,0 +1,44 @@
++<?xml version="1.0" encoding="utf-8"?>
++<!-- SPDX-License-Identifier: Apache-2.0 -->
++<resources>
++    <string name="tb132fu_dolby_title" translatable="false">Dolby Atmos</string>
++    <string name="tb132fu_dolby_summary">Sound profiles, equalizer and dialogue enhancement</string>
++    <string name="tb132fu_dolby_resume">Enable profile controls</string>
++    <string name="tb132fu_dolby_resume_summary">Edit your saved sound profiles and equalizer settings.</string>
++    <string name="tb132fu_dolby_profile">Choose a profile</string>
++    <string name="tb132fu_dolby_dynamic">Dynamic</string>
++    <string name="tb132fu_dolby_movie">Movie</string>
++    <string name="tb132fu_dolby_music">Music</string>
++    <string name="tb132fu_dolby_custom">Custom</string>
++    <string name="tb132fu_dolby_geq">Graphic equalizer</string>
++    <string name="tb132fu_dolby_bands">Adjust 20 bands</string>
++    <string name="tb132fu_dolby_bands_summary">Fine-tune the frequency balance for this profile</string>
++    <string name="tb132fu_dolby_ieq">Intelligent equalizer</string>
++    <string name="tb132fu_dolby_balanced">Balanced</string>
++    <string name="tb132fu_dolby_warm">Warm</string>
++    <string name="tb132fu_dolby_detailed">Detailed</string>
++    <string name="tb132fu_dolby_off">Off</string>
++    <string name="tb132fu_dolby_spatial_speaker">Speaker virtualization</string>
++    <string name="tb132fu_dolby_spatial_headphone">Headphone virtualization</string>
++    <string name="tb132fu_dolby_dialogue">Dialogue enhancer</string>
++    <string name="tb132fu_dolby_dialogue_level">Dialogue strength</string>
++    <string name="tb132fu_dolby_less">Lower</string>
++    <string name="tb132fu_dolby_more">Higher</string>
++    <string name="tb132fu_dolby_bass">Bass enhancer</string>
++    <string name="tb132fu_dolby_leveler">Volume leveler</string>
++    <string name="tb132fu_dolby_reset">Reset this profile</string>
++    <string name="tb132fu_dolby_reset_question">Restore the selected playback profile to Lenovo’s defaults?</string>
++    <string name="tb132fu_dolby_speakers">Tablet speakers</string>
++    <string name="tb132fu_dolby_headphones">Headphones</string>
++    <string name="tb132fu_dolby_wait">Reading audio settings…</string>
++    <string name="tb132fu_dolby_unavailable">Dolby Atmos unavailable</string>
++    <string name="tb132fu_dolby_retry">Try again</string>
++    <string name="tb132fu_dolby_closed">Dolby controls are unavailable on this output. Try the tablet speakers or headphones.</string>
++    <string name="tb132fu_dolby_busy">Audio is in use. Try again when the current call or audio session ends.</string>
++    <string name="tb132fu_dolby_failed">Couldn’t confirm that change. Current settings have been reloaded.</string>
++    <string name="tb132fu_dolby_flat">Flat</string>
++    <string name="tb132fu_dolby_apply">Apply</string>
++    <string name="tb132fu_dolby_eq_hint">Zero is flat. Drag left to lower a frequency. These adjustments follow the profile across outputs.</string>
++    <string name="tb132fu_dolby_hz">%1$d Hz</string>
++    <string name="tb132fu_dolby_wireless">Bluetooth audio</string>
++</resources>
+diff --git a/res/values/tb132fu_vibrant.xml b/res/values/tb132fu_vibrant.xml
+new file mode 100644
+index 0000000000000000000000000000000000000000..8f4fa85a8ba495bfd33282055d39f863ae8fbccc
+--- /dev/null
++++ b/res/values/tb132fu_vibrant.xml
+@@ -0,0 +1,17 @@
++<?xml version="1.0" encoding="utf-8"?>
++<!-- SPDX-License-Identifier: Apache-2.0 -->
++<resources xmlns:xliff="urn:oasis:names:tc:xliff:document:1.2">
++    <string name="tb132fu_vibrant_sdr">SDR color intensity</string>
++    <string name="tb132fu_vibrant_hdr">HDR color intensity</string>
++    <string name="tb132fu_vibrant_less">Softer</string>
++    <string name="tb132fu_vibrant_more">Richer</string>
++    <string name="tb132fu_vibrant_sdr_summary"><xliff:g id="value" example="+1">%1$s</xliff:g> · Everyday colors on the tablet. Choose −3 for the original Vibrant look.</string>
++    <string name="tb132fu_vibrant_hdr_summary"><xliff:g id="value" example="+1">%1$s</xliff:g> · Adjusts the whole screen, including icons, while HDR is visible. Set to 0 for the original HDR colors.</string>
++    <string name="tb132fu_vibrant_sdr_preview">SDR preview</string>
++    <string name="tb132fu_vibrant_hdr_preview">HDR preview · Whole screen</string>
++    <string name="tb132fu_vibrant_show_hdr">Show HDR</string>
++    <string name="tb132fu_vibrant_show_sdr">Show SDR</string>
++    <string name="tb132fu_vibrant_reset">Reset color intensity</string>
++    <string name="tb132fu_vibrant_reset_summary">Set both sliders to zero</string>
++    <string name="tb132fu_vibrant_write_failed">Couldn’t save color intensity. Try again.</string>
++</resources>
+diff --git a/res/xml/accessibility_vibration_settings.xml b/res/xml/accessibility_vibration_settings.xml
+index 8aff39a5901da998f3a375f301e41019ffcec0e7..780867a84e6d5d912586534c968938bf66c1eae2 100644
+--- a/res/xml/accessibility_vibration_settings.xml
++++ b/res/xml/accessibility_vibration_settings.xml
+@@ -74,6 +74,14 @@
+             app:keywords="@string/keywords_touch_vibration"
+             app:controller="com.android.settings.accessibility.HapticFeedbackTogglePreferenceController" />
+ 
++        <com.android.settingslib.widget.SliderPreference
++            android:key="tb132fu_touch_feedback_duration_ms"
++            android:title="@string/tb132fu_touch_duration_title"
++            android:dependency="toggle_haptic_feedback_intensity"
++            android:persistent="false"
++            app:keywords="@string/keywords_touch_vibration"
++            app:controller="com.android.settings.tb132fu.Tb132fuTouchDurationPreferenceController" />
++
+         <SwitchPreferenceCompat
+             android:key="toggle_media_vibration_intensity"
+             android:title="@string/accessibility_media_vibration_title"
 diff --git a/res/xml/battery_health.xml b/res/xml/battery_health.xml
 new file mode 100644
 index 0000000000000000000000000000000000000000..c6c8306e589231a02549c3bef9f2a2dcadb46247
@@ -319,10 +489,27 @@ index 09a60595a978d5d0b67e4e15a35f2cf8fcfb0da1..592d37bf9b9fa0b899b07156585c5291
 +
  </PreferenceScreen>
 diff --git a/res/xml/display_settings.xml b/res/xml/display_settings.xml
-index 0029ab135d978baba079b82853b6fd962b9b87c1..fab93518eac1b8822a30cafed1285b2e6caf63e8 100644
+index 0029ab135d978baba079b82853b6fd962b9b87c1..0485279f8094d9279a1487c3b355f96e92be0912 100644
 --- a/res/xml/display_settings.xml
 +++ b/res/xml/display_settings.xml
-@@ -182,6 +182,14 @@
+@@ -128,6 +128,16 @@
+             settings:controller="com.android.settings.display.ColorModePreferenceController"
+             settings:keywords="@string/keywords_color_mode"/>
+ 
++        <ListPreference
++            android:key="tb132fu_color_management"
++            android:title="@string/tb132fu_color_management_title"
++            android:dialogTitle="@string/tb132fu_color_management_title"
++            android:entries="@array/tb132fu_color_management_entries"
++            android:entryValues="@array/tb132fu_color_management_values"
++            android:persistent="false"
++            settings:controller="com.android.settings.tb132fu.Tb132fuColorManagementPreferenceController"
++            settings:keywords="@string/tb132fu_color_management_keywords" />
++
+         <Preference
+             android:fragment="com.android.settings.display.ColorContrastFragment"
+             android:key="color_contrast"
+@@ -182,6 +192,14 @@
              android:summary="@string/peak_refresh_rate_summary"
              settings:controller="com.android.settings.display.PeakRefreshRatePreferenceController"/>
  
@@ -449,11 +636,30 @@ index 898a9899e612b1af451e071303e58bd13438e1cb..8b45d051f00a61ebdd9cf0b8abc7b0d4
      </com.android.settingslib.widget.UntitledPreferenceCategory>
  
      <com.android.settingslib.widget.UntitledPreferenceCategory
+diff --git a/res/xml/sound_settings.xml b/res/xml/sound_settings.xml
+index 699559e0249fbcc6dcc29e940e56694a4618c2df..6c2bd99b61ab7247433531eaa680fa5389b504ff 100644
+--- a/res/xml/sound_settings.xml
++++ b/res/xml/sound_settings.xml
+@@ -164,6 +164,14 @@
+         android:title="@string/sound_audio_category_title">
+         <!-- Live Caption -110 and Now Playing -105-->
+ 
++        <Preference
++            android:key="tb132fu_dolby"
++            android:title="@string/tb132fu_dolby_title"
++            android:summary="@string/tb132fu_dolby_summary"
++            android:fragment="com.android.settings.tb132fu.dolby.DolbySettings"
++            android:order="-108"
++            settings:controller="com.android.settings.tb132fu.dolby.DolbyPreferenceController" />
++
+         <!-- Spatial audio -->
+         <Preference
+             android:key="spatial_audio_summary"
 diff --git a/res/xml/system_dashboard_fragment.xml b/res/xml/system_dashboard_fragment.xml
-index 0bea6d42d23fe33b64881acddb236970ace3f5b6..bbdb1b278944ff82b8d7b5be2e1655d6060b7b0a 100644
+index 0bea6d42d23fe33b64881acddb236970ace3f5b6..e89a204a4362ac93ed46b134442174f69763edbc 100644
 --- a/res/xml/system_dashboard_fragment.xml
 +++ b/res/xml/system_dashboard_fragment.xml
-@@ -100,6 +100,18 @@
+@@ -100,6 +100,26 @@
              android:fragment="com.android.settings.inputmethod.MouseSettingFragment"
              settings:controller="com.android.settings.inputmethod.MouseSettingsController" />
  
@@ -469,14 +675,22 @@ index 0bea6d42d23fe33b64881acddb236970ace3f5b6..bbdb1b278944ff82b8d7b5be2e1655d6
 +            android:icon="@drawable/ic_settings_touchpad"
 +            settings:controller="com.android.settings.tb132fu.Tb132fuPogoPreferenceController" />
 +
++        <SwitchPreferenceCompat
++            android:key="tb132fu_auto_desktop_with_peripherals"
++            android:title="@string/tb132fu_auto_desktop_title"
++            android:summary="@string/tb132fu_auto_desktop_summary"
++            android:icon="@drawable/tile_icon_desktop_mode"
++            android:persistent="false"
++            settings:controller="com.android.settings.tb132fu.Tb132fuAutoDesktopPreferenceController" />
++
          <Preference
              android:key="game_controller_settings"
              android:title="@string/game_controller_settings_title"
 diff --git a/res/xml/system_dashboard_fragment_desktop.xml b/res/xml/system_dashboard_fragment_desktop.xml
-index f92158ee8b6a81a81e292485e0d930b2051eda5d..4ea5df59cab51a1993fbd9b265eb04edc5e65208 100644
+index f92158ee8b6a81a81e292485e0d930b2051eda5d..111c1a67c9a1a4232f2adbaffe848e0258bbc00d 100644
 --- a/res/xml/system_dashboard_fragment_desktop.xml
 +++ b/res/xml/system_dashboard_fragment_desktop.xml
-@@ -67,6 +67,18 @@
+@@ -67,6 +67,26 @@
          android:title="@string/interaction_category_title"
          android:order="-380">
  
@@ -491,6 +705,14 @@ index f92158ee8b6a81a81e292485e0d930b2051eda5d..4ea5df59cab51a1993fbd9b265eb04ed
 +            android:title="@string/tb132fu_pogo_title"
 +            android:icon="@drawable/ic_settings_touchpad"
 +            settings:controller="com.android.settings.tb132fu.Tb132fuPogoPreferenceController" />
++
++        <SwitchPreferenceCompat
++            android:key="tb132fu_auto_desktop_with_peripherals"
++            android:title="@string/tb132fu_auto_desktop_title"
++            android:summary="@string/tb132fu_auto_desktop_summary"
++            android:icon="@drawable/tile_icon_desktop_mode"
++            android:persistent="false"
++            settings:controller="com.android.settings.tb132fu.Tb132fuAutoDesktopPreferenceController" />
 +
          <Preference
              android:key="game_controller_settings"
@@ -1357,7 +1579,7 @@ index 5d74948e8a91d88fdc3e83a57edb167b0c38e3dc..bba7f872b6a1b53d34ba3173b35f17fc
  
      @OnLifecycleEvent(Lifecycle.Event.ON_PAUSE)
 diff --git a/src/com/android/settings/display/ColorModePreferenceFragment.java b/src/com/android/settings/display/ColorModePreferenceFragment.java
-index 3469a48ac06f6106083a835d7c7fa0962f80f3d6..95c2f569758a8f111b006b824d67cd503255f52c 100644
+index 3469a48ac06f6106083a835d7c7fa0962f80f3d6..665f1352f9162e9fed4193516215e41e6cc059b6 100644
 --- a/src/com/android/settings/display/ColorModePreferenceFragment.java
 +++ b/src/com/android/settings/display/ColorModePreferenceFragment.java
 @@ -13,12 +13,7 @@
@@ -1373,15 +1595,27 @@ index 3469a48ac06f6106083a835d7c7fa0962f80f3d6..95c2f569758a8f111b006b824d67cd50
  
  import android.app.settings.SettingsEnums;
  import android.content.ContentResolver;
-@@ -75,7 +70,6 @@ public class ColorModePreferenceFragment extends RadioButtonPickerFragment {
+@@ -45,8 +40,10 @@ import androidx.preference.PreferenceScreen;
+ import androidx.viewpager.widget.PagerAdapter;
+ import androidx.viewpager.widget.ViewPager;
+ 
++import com.android.internal.display.Tb132fuVibrant;
+ import com.android.settings.R;
+ import com.android.settings.search.BaseSearchIndexProvider;
++import com.android.settings.tb132fu.Tb132fuUtils;
+ import com.android.settings.widget.RadioButtonPickerFragment;
+ import com.android.settingslib.search.SearchIndexable;
+ import com.android.settingslib.search.SearchIndexableRaw;
+@@ -75,7 +72,7 @@ public class ColorModePreferenceFragment extends RadioButtonPickerFragment {
      private static final int DOT_INDICATOR_RIGHT_PADDING = 6;
  
      private ContentObserver mContentObserver;
 -    private ColorDisplayManager mColorDisplayManager;
++    @Nullable private Tb132fuVibrantPreferences mVibrant;
      private Resources mResources;
  
      private View mViewArrowPrevious;
-@@ -91,7 +85,6 @@ public class ColorModePreferenceFragment extends RadioButtonPickerFragment {
+@@ -91,7 +88,6 @@ public class ColorModePreferenceFragment extends RadioButtonPickerFragment {
      public void onAttach(Context context) {
          super.onAttach(context);
  
@@ -1389,7 +1623,70 @@ index 3469a48ac06f6106083a835d7c7fa0962f80f3d6..95c2f569758a8f111b006b824d67cd50
          mResources = context.getResources();
  
          final ContentResolver cr = context.getContentResolver();
-@@ -261,9 +254,9 @@ public class ColorModePreferenceFragment extends RadioButtonPickerFragment {
+@@ -99,6 +95,8 @@ public class ColorModePreferenceFragment extends RadioButtonPickerFragment {
+             @Override
+             public void onChange(boolean selfChange, Uri uri) {
+                 super.onChange(selfChange, uri);
++                if (!isAdded()) return;
++                if (mVibrant != null) mVibrant.refresh();
+                 if (ColorDisplayManager.areAccessibilityTransformsEnabled(getContext())) {
+                     // Color modes are not configurable when Accessibility transforms are enabled.
+                     // Close this fragment in that case.
+@@ -112,6 +110,44 @@ public class ColorModePreferenceFragment extends RadioButtonPickerFragment {
+         cr.registerContentObserver(
+                 Secure.getUriFor(Secure.ACCESSIBILITY_DISPLAY_DALTONIZER_ENABLED),
+                 false /* notifyForDescendants */, mContentObserver, mUserId);
++        if (supportsVibrantIntensity(context)) {
++            cr.registerContentObserver(Secure.getUriFor(Tb132fuVibrant.INTENSITY),
++                    false, mContentObserver, mUserId);
++            cr.registerContentObserver(Secure.getUriFor(Tb132fuVibrant.PICTURE_MODE),
++                    false, mContentObserver, mUserId);
++        }
++    }
++
++    private static boolean supportsVibrantIntensity(Context context) {
++        return Tb132fuUtils.isTb132fu() && MtkPqColorModeManager.isSupported(context);
++    }
++
++    @Override
++    public void updateCandidates() {
++        if (mVibrant != null) mVibrant.endPreview();
++        mVibrant = null;
++        super.updateCandidates();
++        if (supportsVibrantIntensity(requireContext())) {
++            mVibrant = new Tb132fuVibrantPreferences(requireActivity(), getPreferenceScreen());
++        }
++    }
++
++    @Override
++    protected void onSelectionPerformed(boolean success) {
++        super.onSelectionPerformed(success);
++        if (success && mVibrant != null) mVibrant.refresh();
++    }
++
++    @Override
++    public void onResume() {
++        super.onResume();
++        if (mVibrant != null) mVibrant.refresh();
++    }
++
++    @Override
++    public void onPause() {
++        if (mVibrant != null) mVibrant.endPreview();
++        super.onPause();
+     }
+ 
+     @Override
+@@ -126,6 +162,8 @@ public class ColorModePreferenceFragment extends RadioButtonPickerFragment {
+ 
+     @Override
+     public void onDetach() {
++        if (mVibrant != null) mVibrant.endPreview();
++        mVibrant = null;
+         if (mContentObserver != null) {
+             getContext().getContentResolver().unregisterContentObserver(mContentObserver);
+             mContentObserver = null;
+@@ -261,9 +299,9 @@ public class ColorModePreferenceFragment extends RadioButtonPickerFragment {
      protected boolean setDefaultKey(String key) {
          int colorMode = Integer.parseInt(key.substring(key.lastIndexOf("_") + 1));
          if (isValidColorMode(colorMode)) {
@@ -1401,7 +1698,7 @@ index 3469a48ac06f6106083a835d7c7fa0962f80f3d6..95c2f569758a8f111b006b824d67cd50
      }
  
      @Override
-@@ -276,15 +269,15 @@ public class ColorModePreferenceFragment extends RadioButtonPickerFragment {
+@@ -276,15 +314,15 @@ public class ColorModePreferenceFragment extends RadioButtonPickerFragment {
       */
      @VisibleForTesting
      public int getColorMode() {
@@ -1420,7 +1717,7 @@ index 3469a48ac06f6106083a835d7c7fa0962f80f3d6..95c2f569758a8f111b006b824d67cd50
      }
  
      @Override
-@@ -298,12 +291,12 @@ public class ColorModePreferenceFragment extends RadioButtonPickerFragment {
+@@ -298,12 +336,12 @@ public class ColorModePreferenceFragment extends RadioButtonPickerFragment {
      }
  
      private boolean isValidColorMode(int colorMode) {
@@ -1574,10 +1871,10 @@ index 01a6a50c0fe1a0fe76ca31ecfabb6b9b3664df22..594259a8b3646e64671633c809d0c2d5
 +}
 diff --git a/src/com/android/settings/display/MtkPqColorModeManager.java b/src/com/android/settings/display/MtkPqColorModeManager.java
 new file mode 100644
-index 0000000000000000000000000000000000000000..493ebf3cca5383c17c5d8b59f623c66d7f9fc35d
+index 0000000000000000000000000000000000000000..fac85f36fc98e2216e86683f51220e0f231024b2
 --- /dev/null
 +++ b/src/com/android/settings/display/MtkPqColorModeManager.java
-@@ -0,0 +1,124 @@
+@@ -0,0 +1,125 @@
 +/*
 + * Copyright (C) 2026 The Android Open Source Project
 + *
@@ -1605,16 +1902,17 @@ index 0000000000000000000000000000000000000000..493ebf3cca5383c17c5d8b59f623c66d
 +
 +import androidx.annotation.VisibleForTesting;
 +
++import com.android.internal.display.Tb132fuVibrant;
 +import com.android.settings.R;
 +
 +import java.util.NoSuchElementException;
 +
 +/** Bridges the TB132FU color choices to MediaTek's picture-quality HAL. */
 +final class MtkPqColorModeManager {
-+    static final String SETTING_KEY = "mtk_color_mode";
++    static final String SETTING_KEY = Tb132fuVibrant.PICTURE_MODE;
 +
 +    static final int MODE_NORMAL = 0;
-+    static final int MODE_VIBRANT = 1;
++    static final int MODE_VIBRANT = Tb132fuVibrant.VIBRANT;
 +    static final int MODE_NATURAL = 2;
 +    static final int DEFAULT_MODE = MODE_VIBRANT;
 +
@@ -1793,6 +2091,193 @@ index b074d21fc3668479f1cb88d847376cb87344ff5f..773a783be7a5b5b656d938604b09274c
 +        }
      }
  }
+diff --git a/src/com/android/settings/display/Tb132fuVibrantPreferences.java b/src/com/android/settings/display/Tb132fuVibrantPreferences.java
+new file mode 100644
+index 0000000000000000000000000000000000000000..acca2b2efcdfd8294e4539e0e5f3beb5af8ea64d
+--- /dev/null
++++ b/src/com/android/settings/display/Tb132fuVibrantPreferences.java
+@@ -0,0 +1,181 @@
++/*
++ * Copyright (C) 2026 The Android Open Source Project
++ * SPDX-License-Identifier: Apache-2.0
++ */
++package com.android.settings.display;
++
++import android.app.Activity;
++import android.content.Context;
++import android.content.pm.ActivityInfo;
++import android.graphics.drawable.BitmapDrawable;
++import android.provider.Settings.Secure;
++import android.view.View;
++import android.view.Window;
++import android.widget.Button;
++import android.widget.ImageView;
++import android.widget.TextView;
++import android.widget.Toast;
++
++import androidx.preference.Preference;
++import androidx.preference.PreferenceScreen;
++
++import com.android.internal.display.Tb132fuVibrant;
++import com.android.settings.R;
++import com.android.settingslib.widget.LayoutPreference;
++import com.android.settingslib.widget.SliderPreference;
++
++/** Optional controls beneath the standard picture presets on TB132FU. */
++final class Tb132fuVibrantPreferences {
++    private final Context mContext;
++    private final Window mWindow;
++    private final SliderPreference mSdr;
++    private final SliderPreference mHdr;
++    private final Preference mReset;
++    private final LayoutPreference mPreview;
++    private final ImageView mImage;
++    private final TextView mLabel;
++    private final Button mToggle;
++    private final boolean mCanPreviewHdr;
++
++    private int mPreviousMode;
++    private boolean mPreviewingHdr;
++
++    Tb132fuVibrantPreferences(Activity activity, PreferenceScreen screen) {
++        mWindow = activity.getWindow();
++        mContext = screen.getContext();
++        mSdr = slider(false);
++        mHdr = slider(true);
++        mPreview = new LayoutPreference(mContext, R.layout.tb132fu_vibrant_preview);
++        mPreview.setKey("tb132fu_vibrant_preview");
++        mPreview.setSelectable(false);
++        mPreview.setPersistent(false);
++        mImage = mPreview.findViewById(R.id.tb132fu_vibrant_image);
++        mLabel = mPreview.findViewById(R.id.tb132fu_vibrant_label);
++        mToggle = mPreview.findViewById(R.id.tb132fu_vibrant_toggle);
++        mCanPreviewHdr = mImage.getDrawable() instanceof BitmapDrawable bitmap
++                && bitmap.getBitmap().hasGainmap();
++        mToggle.setVisibility(mCanPreviewHdr ? View.VISIBLE : View.GONE);
++        mToggle.setOnClickListener(v -> preview(!mPreviewingHdr));
++        mImage.addOnAttachStateChangeListener(new View.OnAttachStateChangeListener() {
++            @Override public void onViewAttachedToWindow(View v) {}
++            @Override public void onViewDetachedFromWindow(View v) {
++                endPreview();
++            }
++        });
++        mReset = new Preference(mContext);
++        mReset.setKey("tb132fu_vibrant_reset");
++        mReset.setPersistent(false);
++        mReset.setTitle(R.string.tb132fu_vibrant_reset);
++        mReset.setSummary(R.string.tb132fu_vibrant_reset_summary);
++        mReset.setOnPreferenceClickListener(p -> {
++            if (save(Tb132fuVibrant.DEFAULT)) {
++                endPreview();
++                refresh();
++            }
++            return true;
++        });
++
++        screen.addPreference(mSdr);
++        screen.addPreference(mPreview);
++        screen.addPreference(mHdr);
++        screen.addPreference(mReset);
++        refresh();
++    }
++
++    private SliderPreference slider(boolean hdr) {
++        SliderPreference pref = new SliderPreference(mContext);
++        pref.setKey(hdr ? "tb132fu_vibrant_hdr" : "tb132fu_vibrant_sdr");
++        pref.setPersistent(false);
++        pref.setTitle(hdr ? R.string.tb132fu_vibrant_hdr : R.string.tb132fu_vibrant_sdr);
++        pref.setMax(2 * Tb132fuVibrant.MAX_STEP);
++        pref.setMin(0);
++        pref.setSliderIncrement(1);
++        pref.setTickVisible(true);
++        pref.setTextStart(R.string.tb132fu_vibrant_less);
++        pref.setTextEnd(R.string.tb132fu_vibrant_more);
++        pref.setShowSliderValue(true);
++        pref.setHapticFeedbackMode(SliderPreference.HAPTIC_FEEDBACK_MODE_NONE);
++        pref.setLabelFormater(value -> format((int) value - Tb132fuVibrant.MAX_STEP));
++        pref.setUpdatesContinuously(true);
++        pref.setOnPreferenceChangeListener((p, value) -> {
++            if (!(value instanceof Integer position) || !p.isEnabled() || !p.isVisible()
++                    || position < 0 || position > 2 * Tb132fuVibrant.MAX_STEP) {
++                return false;
++            }
++            int step = position - Tb132fuVibrant.MAX_STEP;
++            if (!save(Tb132fuVibrant.withStep(read(), hdr, step))) return false;
++            preview(hdr);
++            label(pref, step, hdr);
++            return true;
++        });
++        return pref;
++    }
++
++    private static String format(int step) {
++        if (step == 0) return "0";
++        return (step < 0 ? "−" : "+") + Math.abs(step);
++    }
++
++    private void label(SliderPreference slider, int step, boolean hdr) {
++        String label = format(step);
++        slider.setSliderStateDescription(label);
++        slider.setSummary(mContext.getString(hdr ? R.string.tb132fu_vibrant_hdr_summary
++                : R.string.tb132fu_vibrant_sdr_summary, label));
++    }
++
++    private int read() {
++        return Tb132fuVibrant.validated(Secure.getInt(mContext.getContentResolver(),
++                Tb132fuVibrant.INTENSITY, Tb132fuVibrant.DEFAULT));
++    }
++
++    private boolean save(int pair) {
++        if (MtkPqColorModeManager.getColorMode(mContext) != MtkPqColorModeManager.MODE_VIBRANT) {
++            return false;
++        }
++        if (Secure.putInt(mContext.getContentResolver(), Tb132fuVibrant.INTENSITY, pair)) {
++            return true;
++        }
++        Toast.makeText(mContext, R.string.tb132fu_vibrant_write_failed, Toast.LENGTH_SHORT).show();
++        return false;
++    }
++
++    void refresh() {
++        boolean show = MtkPqColorModeManager.getColorMode(mContext)
++                == MtkPqColorModeManager.MODE_VIBRANT;
++        if (!show) endPreview();
++        mSdr.setVisible(show);
++        mHdr.setVisible(show);
++        mPreview.setVisible(show);
++        mReset.setVisible(show);
++        if (!show) return;
++        int pair = read();
++        int sdr = Tb132fuVibrant.step(pair, false);
++        int hdr = Tb132fuVibrant.step(pair, true);
++        mSdr.setValue(sdr + Tb132fuVibrant.MAX_STEP);
++        mHdr.setValue(hdr + Tb132fuVibrant.MAX_STEP);
++        label(mSdr, sdr, false);
++        label(mHdr, hdr, true);
++        mReset.setEnabled(pair != Tb132fuVibrant.DEFAULT);
++    }
++
++    private void preview(boolean hdr) {
++        if (mPreviewingHdr == hdr) return;
++        if (hdr) {
++            if (!mCanPreviewHdr || !mImage.isShown()) return;
++            mPreviousMode = mWindow.getColorMode();
++            mWindow.setColorMode(ActivityInfo.COLOR_MODE_HDR10);
++        } else if (mWindow.getColorMode() == ActivityInfo.COLOR_MODE_HDR10) {
++            mWindow.setColorMode(mPreviousMode);
++        }
++        mPreviewingHdr = hdr;
++        mLabel.setText(hdr ? R.string.tb132fu_vibrant_hdr_preview
++                : R.string.tb132fu_vibrant_sdr_preview);
++        mToggle.setText(hdr ? R.string.tb132fu_vibrant_show_sdr
++                : R.string.tb132fu_vibrant_show_hdr);
++        mImage.invalidate();
++    }
++
++    void endPreview() {
++        preview(false);
++    }
++}
 diff --git a/src/com/android/settings/display/ambient/Tb132fuAodDaytimePreference.kt b/src/com/android/settings/display/ambient/Tb132fuAodDaytimePreference.kt
 new file mode 100644
 index 0000000000000000000000000000000000000000..aae90a2d87f60dc3b903f35da0eb856708815285
@@ -2268,6 +2753,154 @@ index 0000000000000000000000000000000000000000..dbaf8cc0733524b0bfe998cb1d36f9ad
 +        LocalePicker.updateLocale(locale);
 +    }
 +}
+diff --git a/src/com/android/settings/tb132fu/Tb132fuAutoDesktopPreferenceController.java b/src/com/android/settings/tb132fu/Tb132fuAutoDesktopPreferenceController.java
+new file mode 100644
+index 0000000000000000000000000000000000000000..1d3741e4d2f203e9e2d01ac09d0e6bb66dd10839
+--- /dev/null
++++ b/src/com/android/settings/tb132fu/Tb132fuAutoDesktopPreferenceController.java
+@@ -0,0 +1,39 @@
++/*
++ * Copyright (C) 2026 The Android Open Source Project
++ * SPDX-License-Identifier: Apache-2.0
++ */
++package com.android.settings.tb132fu;
++
++import android.content.Context;
++import android.provider.Settings;
++
++import com.android.settings.core.TogglePreferenceController;
++
++/** Controls automatic desktop-first mode when compatible peripherals are attached. */
++public final class Tb132fuAutoDesktopPreferenceController extends TogglePreferenceController {
++    public Tb132fuAutoDesktopPreferenceController(Context context, String key) {
++        super(context, key);
++    }
++
++    @Override
++    public int getAvailabilityStatus() {
++        return Tb132fuUtils.isTb132fu() ? AVAILABLE : UNSUPPORTED_ON_DEVICE;
++    }
++
++    @Override
++    public boolean isChecked() {
++        return Settings.Secure.getInt(mContext.getContentResolver(),
++                Settings.Secure.TB132FU_AUTO_DESKTOP_WITH_PERIPHERALS, 1) != 0;
++    }
++
++    @Override
++    public boolean setChecked(boolean checked) {
++        return Settings.Secure.putInt(mContext.getContentResolver(),
++                Settings.Secure.TB132FU_AUTO_DESKTOP_WITH_PERIPHERALS, checked ? 1 : 0);
++    }
++
++    @Override
++    public int getSliceHighlightMenuRes() {
++        return NO_RES;
++    }
++}
+diff --git a/src/com/android/settings/tb132fu/Tb132fuColorManagementPreferenceController.java b/src/com/android/settings/tb132fu/Tb132fuColorManagementPreferenceController.java
+new file mode 100644
+index 0000000000000000000000000000000000000000..5f0c21b828e87f5693d81b73d87c428252c25754
+--- /dev/null
++++ b/src/com/android/settings/tb132fu/Tb132fuColorManagementPreferenceController.java
+@@ -0,0 +1,97 @@
++/*
++ * Copyright (C) 2026 The Android Open Source Project
++ * SPDX-License-Identifier: Apache-2.0
++ */
++package com.android.settings.tb132fu;
++
++import android.content.Context;
++import android.hardware.display.ColorDisplayManager;
++import android.hardware.display.DisplayManager;
++import android.util.Log;
++import android.view.Display;
++
++import androidx.preference.ListPreference;
++import androidx.preference.Preference;
++
++import com.android.settings.R;
++import com.android.settings.core.BasePreferenceController;
++
++/** Selects Android's built-in SDR output space independently of the MediaTek picture profile. */
++public final class Tb132fuColorManagementPreferenceController extends BasePreferenceController
++        implements Preference.OnPreferenceChangeListener {
++    private static final String TAG = "Tb132fuColor";
++    private static final int MANAGED = ColorDisplayManager.COLOR_MODE_NATURAL;
++    private static final int NATIVE = ColorDisplayManager.COLOR_MODE_SATURATED;
++    private static final int SRGB = ColorDisplayManager.VENDOR_COLOR_MODE_RANGE_MIN;
++    private static final int P3 = SRGB + 1;
++
++    public Tb132fuColorManagementPreferenceController(Context context, String key) {
++        super(context, key);
++    }
++
++    @Override
++    public int getAvailabilityStatus() {
++        if (!Tb132fuUtils.isTb132fu()) {
++            return UNSUPPORTED_ON_DEVICE;
++        }
++        DisplayManager displays = mContext.getSystemService(DisplayManager.class);
++        Display panel = displays == null ? null : displays.getDisplay(Display.DEFAULT_DISPLAY);
++        if (panel == null || !panel.isWideColorGamut()
++                || !supportsControls(panel.getSupportedColorModes(), mContext.getResources()
++                        .getIntArray(com.android.internal.R.array.config_availableColorModes))
++                || mContext.getSystemService(ColorDisplayManager.class) == null) {
++            return UNSUPPORTED_ON_DEVICE;
++        }
++        return ColorDisplayManager.areAccessibilityTransformsEnabled(mContext)
++                ? DISABLED_DEPENDENT_SETTING : AVAILABLE;
++    }
++
++    static boolean supportsControls(int[] hardware, int[] choices) {
++        return contains(hardware, Display.COLOR_MODE_DEFAULT)
++                && contains(hardware, Display.COLOR_MODE_SRGB)
++                && contains(hardware, Display.COLOR_MODE_DISPLAY_P3)
++                && contains(choices, MANAGED) && contains(choices, NATIVE)
++                && contains(choices, SRGB) && contains(choices, P3);
++    }
++
++    private static boolean contains(int[] values, int expected) {
++        for (int value : values) {
++            if (value == expected) return true;
++        }
++        return false;
++    }
++
++    @Override
++    public void updateState(Preference preference) {
++        if (!(preference instanceof ListPreference list) || !isAvailable()) {
++            return;
++        }
++        ColorDisplayManager colors = mContext.getSystemService(ColorDisplayManager.class);
++        int mode = colors.getColorMode();
++        list.setValue(Integer.toString(mode));
++        list.setSummary(list.getEntry() == null ? null
++                : mContext.getString(R.string.tb132fu_color_management_summary, list.getEntry()));
++    }
++
++    @Override
++    public boolean onPreferenceChange(Preference preference, Object newValue) {
++        if (!(preference instanceof ListPreference list) || !list.isEnabled()
++                || getAvailabilityStatus() != AVAILABLE || !(newValue instanceof String value)
++                || list.findIndexOfValue(value) < 0) {
++            return false;
++        }
++        try {
++            int requested = Integer.parseInt(value);
++            if (requested != MANAGED && requested != NATIVE && requested != SRGB && requested != P3) {
++                return false;
++            }
++            ColorDisplayManager colors = mContext.getSystemService(ColorDisplayManager.class);
++            colors.setColorMode(requested);
++            updateState(list);
++            return value.equals(list.getValue());
++        } catch (RuntimeException e) {
++            Log.e(TAG, "Unable to apply display color mode", e);
++            return false;
++        }
++    }
++}
 diff --git a/src/com/android/settings/tb132fu/Tb132fuPenPreferenceController.java b/src/com/android/settings/tb132fu/Tb132fuPenPreferenceController.java
 new file mode 100644
 index 0000000000000000000000000000000000000000..ef9a41b66a60a406499861fe4605d0c625029a30
@@ -2724,12 +3357,147 @@ index 0000000000000000000000000000000000000000..cfab2512b6271d4bb26d1ca758a16cd2
 +        }
 +    }
 +}
+diff --git a/src/com/android/settings/tb132fu/Tb132fuTouchDurationPreferenceController.java b/src/com/android/settings/tb132fu/Tb132fuTouchDurationPreferenceController.java
+new file mode 100644
+index 0000000000000000000000000000000000000000..6d2bad53ede248a3bd77b8c4cb1cb521d25a4ba6
+--- /dev/null
++++ b/src/com/android/settings/tb132fu/Tb132fuTouchDurationPreferenceController.java
+@@ -0,0 +1,129 @@
++/*
++ * Copyright (C) 2026 The Android Open Source Project
++ * SPDX-License-Identifier: Apache-2.0
++ */
++package com.android.settings.tb132fu;
++
++import android.content.Context;
++import android.os.VibrationAttributes;
++import android.os.VibrationEffect;
++import android.os.Vibrator;
++import android.provider.Settings;
++
++import androidx.preference.Preference;
++import androidx.preference.PreferenceScreen;
++
++import com.android.settings.R;
++import com.android.settings.core.SliderPreferenceController;
++import com.android.settingslib.widget.SliderPreference;
++
++/** Pulse length for framework taps on the tablet's fixed-voltage vibrator. */
++public final class Tb132fuTouchDurationPreferenceController extends SliderPreferenceController {
++    static final int MIN_MS = 15;
++    static final int MAX_MS = 60;
++    // The last position restores Android's individual effects, including longer ticks.
++    static final int DEFAULT_POSITION = MAX_MS + 1;
++
++    public Tb132fuTouchDurationPreferenceController(Context context, String key) {
++        super(context, key);
++    }
++
++    @Override
++    public int getAvailabilityStatus() {
++        return Tb132fuUtils.isTb132fu() ? AVAILABLE : UNSUPPORTED_ON_DEVICE;
++    }
++
++    @Override
++    public void displayPreference(PreferenceScreen screen) {
++        super.displayPreference(screen);
++        SliderPreference slider = screen.findPreference(getPreferenceKey());
++        if (slider == null || !isAvailable()) {
++            return;
++        }
++        slider.setMax(getMax());
++        slider.setMin(getMin());
++        slider.setSliderIncrement(1);
++        slider.setTickVisible(false);
++        slider.setShowSliderValue(true);
++        slider.setLabelFormater(value -> label((int) value));
++        slider.setTextStart(R.string.tb132fu_touch_duration_shortest);
++        slider.setTextEnd(R.string.tb132fu_touch_duration_default);
++        // A Material tick on every increment masks the length being compared.
++        slider.setUpdatesContinuously(false);
++        slider.setHapticFeedbackMode(SliderPreference.HAPTIC_FEEDBACK_MODE_NONE);
++        updateState(slider);
++    }
++
++    @Override
++    public int getMin() {
++        return MIN_MS;
++    }
++
++    @Override
++    public int getMax() {
++        return DEFAULT_POSITION;
++    }
++
++    @Override
++    public int getSliderPosition() {
++        int value = Settings.Secure.getInt(mContext.getContentResolver(),
++                Settings.Secure.TB132FU_TOUCH_FEEDBACK_DURATION_MS, 0);
++        return value >= MIN_MS && value <= MAX_MS ? value : DEFAULT_POSITION;
++    }
++
++    @Override
++    public boolean setSliderPosition(int position) {
++        if (!isAvailable() || position < MIN_MS || position > DEFAULT_POSITION) {
++            return false;
++        }
++        return Settings.Secure.putInt(mContext.getContentResolver(),
++                Settings.Secure.TB132FU_TOUCH_FEEDBACK_DURATION_MS,
++                position == DEFAULT_POSITION ? 0 : position);
++    }
++
++    @Override
++    public void updateState(Preference preference) {
++        if (!(preference instanceof SliderPreference slider) || !isAvailable()) {
++            return;
++        }
++        int position = getSliderPosition();
++        slider.setValue(position);
++        updateLabel(slider, position);
++    }
++
++    @Override
++    public boolean onPreferenceChange(Preference preference, Object value) {
++        if (!(preference instanceof SliderPreference slider) || !slider.isEnabled()
++                || !(value instanceof Integer position) || !setSliderPosition(position)) {
++            return false;
++        }
++        updateLabel(slider, position);
++        // Preview the selected pulse directly. The service observes the setting asynchronously.
++        Vibrator vibrator = mContext.getSystemService(Vibrator.class);
++        if (vibrator != null && vibrator.hasVibrator()) {
++            VibrationEffect preview = position == DEFAULT_POSITION
++                    ? VibrationEffect.createPredefined(VibrationEffect.EFFECT_CLICK)
++                    : VibrationEffect.createOneShot(position, VibrationEffect.DEFAULT_AMPLITUDE);
++            vibrator.vibrate(preview,
++                    VibrationAttributes.createForUsage(VibrationAttributes.USAGE_TOUCH));
++        }
++        return true;
++    }
++
++    private String label(int position) {
++        return position == DEFAULT_POSITION
++                ? mContext.getString(R.string.tb132fu_touch_duration_default)
++                : mContext.getString(R.string.tb132fu_touch_duration_ms, position);
++    }
++
++    private void updateLabel(SliderPreference slider, int position) {
++        String text = label(position);
++        slider.setSliderStateDescription(text);
++        slider.setSummary(mContext.getString(R.string.tb132fu_touch_duration_summary, text));
++    }
++
++    @Override
++    public int getSliceHighlightMenuRes() {
++        return R.string.menu_key_accessibility;
++    }
++}
 diff --git a/src/com/android/settings/tb132fu/Tb132fuUtils.java b/src/com/android/settings/tb132fu/Tb132fuUtils.java
 new file mode 100644
-index 0000000000000000000000000000000000000000..63e46fc65692daf766bb068f9ff1881ac51ffcf4
+index 0000000000000000000000000000000000000000..a1ed2e0ca9ce45da5e786c1d55a56198e1d4931e
 --- /dev/null
 +++ b/src/com/android/settings/tb132fu/Tb132fuUtils.java
-@@ -0,0 +1,67 @@
+@@ -0,0 +1,71 @@
 +/*
 + * Copyright (C) 2026 The Android Open Source Project
 + * SPDX-License-Identifier: Apache-2.0
@@ -2788,6 +3556,10 @@ index 0000000000000000000000000000000000000000..63e46fc65692daf766bb068f9ff1881a
 +                kernel = "K6";
 +                buildDay = 10;
 +                break;
++            case "PurePixel17.2.TB132FU.R13":
++                kernel = "K7";
++                buildDay = 14;
++                break;
 +            default:
 +                return DeviceInfoUtils.getFormattedKernelVersion(context);
 +        }
@@ -2795,6 +3567,925 @@ index 0000000000000000000000000000000000000000..63e46fc65692daf766bb068f9ff1881a
 +        String buildDate = LocalDate.of(2026, 12, buildDay)
 +                .format(DateTimeFormatter.ofLocalizedDate(FormatStyle.MEDIUM).withLocale(locale));
 +        return "6.12.119-tb132fu-" + kernel + "\n" + buildDate;
++    }
++}
+diff --git a/src/com/android/settings/tb132fu/dolby/DapProtocol.java b/src/com/android/settings/tb132fu/dolby/DapProtocol.java
+new file mode 100644
+index 0000000000000000000000000000000000000000..632833198df62a48eec0027534b9dc1da328132a
+--- /dev/null
++++ b/src/com/android/settings/tb132fu/dolby/DapProtocol.java
+@@ -0,0 +1,204 @@
++/*
++ * Copyright (C) 2023-24 Paranoid Android
++ * Copyright (C) 2026 Pure Pixel
++ * SPDX-License-Identifier: Apache-2.0
++ *
++ * Parameter encoding adapted from AOSPA DolbyAudioEffect and DolbyConstants
++ * as shipped by PixelOS-AOSP/android_packages_apps_DolbyAtmos at 13bbe61cf3e1.
++ */
++package com.android.settings.tb132fu.dolby;
++
++import java.nio.ByteBuffer;
++import java.nio.ByteOrder;
++import java.util.Arrays;
++import java.util.UUID;
++import java.util.function.BooleanSupplier;
++
++/** The Lenovo playback profiles are 0..3. Profile 8 is capture on this device. */
++final class DapProtocol {
++    static final UUID EFFECT = UUID.fromString("9d4921da-8225-4f29-aefa-39537a04bcaa");
++    static final int BANDS = 20;
++    private static final int VALUES = 5;
++    private static final int ENABLE = 0;
++    private static final int PROFILES = 0x03000000;
++    private static final int PRESETS = 0x04000000;
++    private static final int PROFILE = 0x0a000000;
++    private static final int MONO = 0x0d000000;
++    private static final int SET = 0x01000000;
++    private static final int GET = 0x01000005;
++    private static final int RESET = 0x0c000000;
++
++    enum Control {
++        HEADPHONES(101), SPEAKERS(102), LEVELER(103), IEQ(104), DIALOGUE(105),
++        GRAPHIC_ENABLED(106), DIALOGUE_AMOUNT(108), EQUALIZER(110), BASS(111);
++
++        final int id;
++
++        Control(int id) {
++            this.id = id;
++        }
++
++        int count() {
++            return this == EQUALIZER ? BANDS : 1;
++        }
++
++        boolean accepts(int[] value) {
++            if (value == null || value.length != count()) return false;
++            if (this == EQUALIZER) {
++                for (int gain : value) {
++                    if (gain < -100 || gain > 100) return false;
++                }
++                return true;
++            }
++            int max = this == IEQ ? 3 : this == DIALOGUE_AMOUNT ? 16 : 1;
++            return value[0] >= 0 && value[0] <= max;
++        }
++    }
++
++    interface Port {
++        int read(int key, byte[] data);
++        int write(int key, byte[] data);
++        boolean hasControl();
++        boolean localEnabled();
++    }
++
++    private final Port mPort;
++
++    DapProtocol(Port port) {
++        mPort = port;
++    }
++
++    private int[] get(int key, int count) {
++        ByteBuffer data = words(count + 2);
++        int bytes = mPort.read(key, data.array());
++        // Lenovo's DAX returns 12 bytes for a scalar and 88 bytes for a 20-band array.
++        if (bytes != data.capacity()) {
++            throw new IllegalStateException("Unexpected Dolby response length");
++        }
++        int[] result = new int[count];
++        data.asIntBuffer().get(result);
++        return result;
++    }
++
++    private static ByteBuffer words(int count) {
++        return ByteBuffer.allocate(4 * count).order(ByteOrder.LITTLE_ENDIAN);
++    }
++
++    private static int playback(int id) {
++        if (id < 0 || id > 3) throw new IllegalStateException("Unsupported playback profile");
++        return id;
++    }
++
++    void verifyDevice() {
++        if (mPort.localEnabled() || get(VALUES + PROFILES, 1)[0] != 9
++                || get(VALUES + PRESETS, 1)[0] != 3 || get(VALUES + MONO, 1)[0] != 0) {
++            throw new IllegalStateException("Unexpected Lenovo playback configuration");
++        }
++    }
++
++    boolean active() {
++        int value = get(VALUES + ENABLE, 1)[0];
++        if (value != 0 && value != 1) throw new IllegalStateException("Invalid Dolby switch");
++        return value == 1;
++    }
++
++    int profile() {
++        return playback(get(VALUES + PROFILE, 1)[0]);
++    }
++
++    int[] read(Control control, int profile) {
++        int[] result = get(GET | (control.id << 16) | (playback(profile) << 8), control.count());
++        if (!control.accepts(result)) throw new IllegalStateException("Invalid parameter value");
++        return result;
++    }
++
++    private void requireControl() {
++        if (!mPort.hasControl() || mPort.localEnabled()) {
++            throw new IllegalStateException("Audio control unavailable");
++        }
++    }
++
++    private void send(ByteBuffer payload) {
++        requireControl();
++        if (payload.hasRemaining() || mPort.write(VALUES, payload.array()) != 0) {
++            throw new IllegalStateException("Dolby rejected setting");
++        }
++    }
++
++    private void set(int operation, int value) {
++        send(words(3).putInt(operation).putInt(1).putInt(value));
++    }
++
++    // Never repeat the write. Some mixer updates finish just after setParameter returns.
++    private void confirm(BooleanSupplier check) {
++        for (int attempt = 0; attempt < 7; ++attempt) {
++            requireControl();
++            if (check.getAsBoolean()) return;
++            if (attempt < 6) {
++                try {
++                    Thread.sleep(40);
++                } catch (InterruptedException interrupted) {
++                    Thread.currentThread().interrupt();
++                    throw new IllegalStateException("Playback check interrupted", interrupted);
++                }
++            }
++        }
++        throw new IllegalStateException("Dolby setting not confirmed");
++    }
++
++    void resumeProfiles() {
++        requireControl();
++        if (active()) return;
++        // On this device ENABLE controls the saved DMS preference. The per-stream
++        // effect still runs when it is zero. Recover editing without touching
++        // the output mix, switching profiles or resetting any parameters.
++        int saved = profile();
++        requireControl();
++        if (active()) return;
++        if (profile() != saved) throw new IllegalStateException("Playback profile changed");
++        set(ENABLE, 1);
++        confirm(() -> active() && profile() == saved);
++    }
++
++    void changeProfile(int from, int to) {
++        checkProfile(from);
++        if (from == playback(to)) return;
++        set(PROFILE, to);
++        confirm(() -> active() && profile() == to);
++    }
++
++    void reset(int id) {
++        checkProfile(id);
++        set(RESET, id);
++        checkProfile(id);
++    }
++
++    private void checkProfile(int id) {
++        requireControl();
++        if (!active() || profile() != playback(id)) {
++            throw new IllegalStateException("Playback state changed");
++        }
++    }
++
++    void write(Control control, int id, int... values) {
++        if (!control.accepts(values)) throw new IllegalArgumentException("Invalid setting");
++        // Gains belong to the playback profile. A headphone edit must remain safe on speakers.
++        if (control == Control.EQUALIZER) {
++            for (int value : values) {
++                if (value > 0) throw new IllegalArgumentException("Positive equalizer gain");
++            }
++        }
++        checkProfile(id);
++        int[] before = read(control, id);
++        if (Arrays.equals(values, before)) return;
++        ByteBuffer data = words(4 + values.length);
++        data.putInt(SET).putInt(1 + values.length).putInt(id).putInt(control.id);
++        for (int value : values) data.putInt(value);
++        checkProfile(id);
++        send(data);
++        confirm(() -> {
++            checkProfile(id);
++            return Arrays.equals(values, read(control, id));
++        });
++    }
++}
+diff --git a/src/com/android/settings/tb132fu/dolby/DolbyPreferenceController.java b/src/com/android/settings/tb132fu/dolby/DolbyPreferenceController.java
+new file mode 100644
+index 0000000000000000000000000000000000000000..c22e35d042c1127f7e202c1a4a94cd63f4b07c4e
+--- /dev/null
++++ b/src/com/android/settings/tb132fu/dolby/DolbyPreferenceController.java
+@@ -0,0 +1,27 @@
++/*
++ * Copyright (C) 2026 Pure Pixel
++ * SPDX-License-Identifier: Apache-2.0
++ */
++package com.android.settings.tb132fu.dolby;
++
++import android.content.Context;
++import android.os.UserHandle;
++
++import com.android.settings.core.BasePreferenceController;
++import com.android.settings.tb132fu.Tb132fuUtils;
++
++/** Only the owner of a TB132FU with the fitted effect can configure device-wide Dolby DSP. */
++public final class DolbyPreferenceController extends BasePreferenceController {
++    public DolbyPreferenceController(Context context, String preferenceKey) {
++        super(context, preferenceKey);
++    }
++
++    static boolean supported() {
++        return UserHandle.myUserId() == UserHandle.USER_SYSTEM
++                && Tb132fuUtils.isTb132fu() && LenovoDap.advertised();
++    }
++
++    @Override public int getAvailabilityStatus() {
++        return supported() ? AVAILABLE : UNSUPPORTED_ON_DEVICE;
++    }
++}
+diff --git a/src/com/android/settings/tb132fu/dolby/DolbySettings.java b/src/com/android/settings/tb132fu/dolby/DolbySettings.java
+new file mode 100644
+index 0000000000000000000000000000000000000000..e9e45228a5fddcbfe75916bfbc753e578f8d0ca6
+--- /dev/null
++++ b/src/com/android/settings/tb132fu/dolby/DolbySettings.java
+@@ -0,0 +1,352 @@
++/*
++ * Copyright (C) 2026 Pure Pixel
++ * SPDX-License-Identifier: Apache-2.0
++ */
++package com.android.settings.tb132fu.dolby;
++
++import android.app.AlertDialog;
++import android.app.settings.SettingsEnums;
++import android.media.AudioManager;
++import android.os.Bundle;
++import android.os.Handler;
++import android.os.Looper;
++import android.widget.Toast;
++
++import androidx.preference.Preference;
++import androidx.preference.PreferenceCategory;
++import androidx.preference.PreferenceScreen;
++import androidx.preference.SwitchPreferenceCompat;
++
++import com.android.settings.R;
++import com.android.settings.SettingsPreferenceFragment;
++import com.android.settings.tb132fu.dolby.DapProtocol.Control;
++import com.android.settingslib.widget.SliderPreference;
++
++import java.util.concurrent.ExecutorService;
++import java.util.concurrent.Executors;
++
++/** Control Lenovo playback DSP only while this page is open. No automatic profile writes. */
++public final class DolbySettings extends SettingsPreferenceFragment {
++    private static final int[] PROFILES = {
++            R.string.tb132fu_dolby_dynamic, R.string.tb132fu_dolby_movie,
++            R.string.tb132fu_dolby_music, R.string.tb132fu_dolby_custom
++    };
++    private static final int[] INTELLIGENT = {
++            // Follow the IEQ preset IDs in the fitted Lenovo dax-default.xml.
++            R.string.tb132fu_dolby_off, R.string.tb132fu_dolby_detailed,
++            R.string.tb132fu_dolby_balanced, R.string.tb132fu_dolby_warm
++    };
++    private boolean mStarted;
++    private final Handler mMain = new Handler(Looper.getMainLooper());
++    private final ExecutorService mWorker = Executors.newSingleThreadExecutor();
++    private final AudioManager.OnDevicesForAttributesChangedListener mRoutes =
++            (attributes, devices) -> {
++                if (mStarted) connect();
++            };
++
++    private AudioManager mAudio;
++    private boolean mBusy;
++    private boolean mWatching;
++    private volatile int mGeneration;
++    private AlertDialog mDialog;
++
++    // Only accessed on the single worker, including close and reconnect.
++    private LenovoDap mDap;
++
++    @Override
++    public int getMetricsCategory() {
++        return SettingsEnums.SOUND;
++    }
++
++    @Override
++    public void onCreate(Bundle saved) {
++        super.onCreate(saved);
++        mAudio = requireContext().getSystemService(AudioManager.class);
++        setPreferenceScreen(getPreferenceManager().createPreferenceScreen(getPrefContext()));
++        getPreferenceScreen().setTitle(R.string.tb132fu_dolby_title);
++    }
++
++    @Override
++    public void onStart() {
++        super.onStart();
++        mStarted = true;
++        if (mAudio == null || !DolbyPreferenceController.supported()) {
++            unavailable();
++            return;
++        }
++        try {
++            mAudio.addOnDevicesForAttributesChangedListener(
++                    LenovoDap.MEDIA, mMain::post, mRoutes);
++            mWatching = true;
++        } catch (RuntimeException unavailable) {
++            stopWatching();
++            unavailable();
++            return;
++        }
++        connect();
++    }
++
++    @Override
++    public void onStop() {
++        mStarted = false;
++        ++mGeneration;
++        dismissEditor();
++        if (mWatching) stopWatching();
++        mWorker.execute(this::closeEffect);
++        super.onStop();
++    }
++
++    private void stopWatching() {
++        mWatching = false;
++        try {
++            mAudio.removeOnDevicesForAttributesChangedListener(mRoutes);
++        } catch (RuntimeException unavailable) {
++            // The audio service may already have gone away. Still release our effect.
++        }
++    }
++
++    @Override
++    public void onDestroy() {
++        mWorker.shutdown();
++        super.onDestroy();
++    }
++
++    private void dismissEditor() {
++        if (mDialog != null) mDialog.dismiss();
++        mDialog = null;
++    }
++
++    private void closeEffect() {
++        LenovoDap old = mDap;
++        mDap = null;
++        if (old != null) old.close();
++    }
++
++    private interface Change {
++        void apply(LenovoDap controller);
++    }
++
++    private void connect() {
++        if (!mStarted || !mWatching) return;
++        ++mGeneration;
++        dismissEditor();
++        getPreferenceScreen().removeAll();
++        row("reading", R.string.tb132fu_dolby_wait).setSelectable(false);
++        mBusy = false;
++        run(mGeneration, null);
++    }
++
++    private void run(int owner, Change change) {
++        if (!mStarted || owner != mGeneration || mBusy) return;
++        mBusy = true;
++        getPreferenceScreen().setEnabled(false);
++        mWorker.execute(() -> {
++            if (owner != mGeneration) return;
++            try {
++                boolean applied = true;
++                if (change == null) {
++                    closeEffect();
++                    mDap = new LenovoDap(mAudio, () -> owner == mGeneration);
++                } else {
++                    try {
++                        if (owner != mGeneration) return;
++                        change.apply(mDap);
++                    } catch (RuntimeException rejected) {
++                        applied = false;
++                    }
++                }
++                LenovoDap.State state = mDap.snapshot();
++                boolean confirmed = applied;
++                mMain.post(() -> {
++                    if (!mStarted || owner != mGeneration) return;
++                    mBusy = false;
++                    render(state);
++                    if (!confirmed) Toast.makeText(requireContext(),
++                            R.string.tb132fu_dolby_failed, Toast.LENGTH_SHORT).show();
++                });
++            } catch (RuntimeException problem) {
++                closeEffect();
++                mMain.post(() -> {
++                    if (mStarted && owner == mGeneration) unavailable();
++                });
++            }
++        });
++    }
++
++    private Preference row(String key, int title) {
++        Preference pref = new Preference(getPrefContext());
++        pref.setTitle(title);
++        add(pref, key);
++        return pref;
++    }
++
++    private void add(Preference pref, String key) {
++        pref.setKey("tb132fu_dap_" + key);
++        pref.setPersistent(false);
++        getPreferenceScreen().addPreference(pref);
++    }
++
++    private void unavailable() {
++        mBusy = false;
++        getPreferenceScreen().removeAll();
++        getPreferenceScreen().setEnabled(true);
++        Preference retry = row("retry", mWatching
++                ? R.string.tb132fu_dolby_retry : R.string.tb132fu_dolby_unavailable);
++        retry.setSummary(R.string.tb132fu_dolby_closed);
++        retry.setSelectable(mWatching);
++        retry.setOnPreferenceClickListener(p -> {
++            connect();
++            return true;
++        });
++    }
++
++    private interface IntAction {
++        void apply(LenovoDap controller, int selection);
++    }
++
++    private void toggle(String key, int title, boolean value, IntAction action) {
++        int owner = mGeneration;
++        SwitchPreferenceCompat pref = new SwitchPreferenceCompat(getPrefContext());
++        pref.setTitle(title);
++        pref.setChecked(value);
++        pref.setOnPreferenceChangeListener((p, choice) -> {
++            if (choice instanceof Boolean on) run(owner, d -> action.apply(d, on ? 1 : 0));
++            return false; // Rebind from the actual service response.
++        });
++        add(pref, key);
++    }
++
++    private void list(String key, int title, int[] names, int selected, IntAction action) {
++        int owner = mGeneration;
++        CharSequence[] labels = new CharSequence[names.length];
++        for (int i = 0; i < names.length; ++i) labels[i] = getString(names[i]);
++        Preference pref = row(key, title);
++        pref.setSummary(labels[selected]);
++        pref.setOnPreferenceClickListener(p -> {
++            if (!mStarted || owner != mGeneration || mBusy) return true;
++            dismissEditor();
++            // Route changes, configuration changes and onStop dismiss this picker too.
++            mDialog = new AlertDialog.Builder(requireContext())
++                    .setTitle(title)
++                    .setSingleChoiceItems(labels, selected, (dialog, index) -> {
++                        dialog.dismiss();
++                        if (index != selected && index >= 0 && index < labels.length) {
++                            run(owner, d -> action.apply(d, index));
++                        }
++                    })
++                    .setNegativeButton(android.R.string.cancel, null)
++                    .show();
++            return true;
++        });
++    }
++
++    private void option(LenovoDap.State state, Control key, int title) {
++        int[] values = state.parameters.get(key);
++        if (values == null) return;
++        toggle(key.name(), title, values[0] == 1,
++                (controller, selected) -> controller.update(state.profile, key, selected));
++    }
++
++    private void dialogueAmount(LenovoDap.State state) {
++        int[] enabled = state.parameters.get(Control.DIALOGUE);
++        int[] amount = state.parameters.get(Control.DIALOGUE_AMOUNT);
++        if (enabled == null || enabled[0] == 0 || amount == null) return;
++        int owner = mGeneration;
++        SliderPreference slider = new SliderPreference(getPrefContext());
++        slider.setTitle(R.string.tb132fu_dolby_dialogue_level);
++        slider.setMax(16);
++        slider.setMin(0);
++        slider.setSliderIncrement(1);
++        slider.setTickVisible(true);
++        slider.setTextStart(R.string.tb132fu_dolby_less);
++        slider.setTextEnd(R.string.tb132fu_dolby_more);
++        slider.setShowSliderValue(true);
++        slider.setHapticFeedbackMode(SliderPreference.HAPTIC_FEEDBACK_MODE_NONE);
++        slider.setUpdatesContinuously(false);
++        slider.setLabelFormater(value -> Integer.toString((int) value));
++        slider.setSliderStateDescription(Integer.toString(amount[0]));
++        slider.setValue(amount[0]);
++        slider.setOnPreferenceChangeListener((p, value) -> {
++            if (value instanceof Integer level) {
++                run(owner, d -> d.update(state.profile, Control.DIALOGUE_AMOUNT, level));
++            }
++            return false;
++        });
++        add(slider, "dialogue_level");
++    }
++
++    private void render(LenovoDap.State state) {
++        PreferenceScreen screen = getPreferenceScreen();
++        screen.removeAll();
++        screen.setEnabled(true);
++        int owner = mGeneration;
++        if (!state.writable) {
++            Preference retry = row("retry", R.string.tb132fu_dolby_retry);
++            retry.setSummary(R.string.tb132fu_dolby_busy);
++            retry.setOnPreferenceClickListener(p -> {
++                connect();
++                return true;
++            });
++            return;
++        }
++        // A previous build could store Off while the music session still applied
++        // the selected profile. Leave saved settings alone until the owner opts in.
++        if (!state.active) {
++            Preference resume = row("resume", R.string.tb132fu_dolby_resume);
++            resume.setSummary(R.string.tb132fu_dolby_resume_summary);
++            resume.setOnPreferenceClickListener(p -> {
++                run(owner, LenovoDap::resumeProfiles);
++                return true;
++            });
++            return;
++        }
++        list("profile", R.string.tb132fu_dolby_profile, PROFILES, state.profile,
++                (d, to) -> d.profile(state.profile, to));
++        PreferenceCategory category = new PreferenceCategory(getPrefContext());
++        category.setTitle(switch (state.route) {
++            case SPEAKER -> R.string.tb132fu_dolby_speakers;
++            case HEADPHONES -> R.string.tb132fu_dolby_headphones;
++            default -> R.string.tb132fu_dolby_wireless;
++        });
++        add(category, "route");
++        int[] eq = state.parameters.get(Control.EQUALIZER);
++        int[] enabled = state.parameters.get(Control.GRAPHIC_ENABLED);
++        if (enabled != null && EqualizerEditor.supports(state.route, eq)) {
++            option(state, Control.GRAPHIC_ENABLED, R.string.tb132fu_dolby_geq);
++            Preference graphic = row("graphic", R.string.tb132fu_dolby_bands);
++            graphic.setEnabled(enabled[0] == 1);
++            graphic.setSummary(R.string.tb132fu_dolby_bands_summary);
++            graphic.setOnPreferenceClickListener(p -> {
++                if (!mStarted || owner != mGeneration || mBusy) return true;
++                dismissEditor();
++                mDialog = EqualizerEditor.show(requireContext(), state.route, eq,
++                        values -> run(owner, d -> d.update(state.profile, Control.EQUALIZER, values)));
++                return true;
++            });
++        }
++        int[] ieq = state.parameters.get(Control.IEQ);
++        if (ieq != null) {
++            list("intelligent", R.string.tb132fu_dolby_ieq, INTELLIGENT, ieq[0],
++                    (d, sel) -> d.update(state.profile, Control.IEQ, sel));
++        }
++        option(state, Control.SPEAKERS, R.string.tb132fu_dolby_spatial_speaker);
++        option(state, Control.HEADPHONES, R.string.tb132fu_dolby_spatial_headphone);
++        option(state, Control.DIALOGUE, R.string.tb132fu_dolby_dialogue);
++        dialogueAmount(state);
++        option(state, Control.BASS, R.string.tb132fu_dolby_bass);
++        option(state, Control.LEVELER, R.string.tb132fu_dolby_leveler);
++        Preference reset = row("reset", R.string.tb132fu_dolby_reset);
++        reset.setOnPreferenceClickListener(p -> {
++            if (!mStarted || owner != mGeneration || mBusy) return true;
++            dismissEditor();
++            mDialog = new AlertDialog.Builder(requireContext())
++                    .setTitle(R.string.tb132fu_dolby_reset)
++                    .setMessage(R.string.tb132fu_dolby_reset_question)
++                    .setNegativeButton(android.R.string.cancel, null)
++                    .setPositiveButton(android.R.string.ok,
++                            (dialog, which) -> run(owner, d -> d.reset(state.profile)))
++                    .show();
++            return true;
++        });
++    }
++}
+diff --git a/src/com/android/settings/tb132fu/dolby/EqualizerEditor.java b/src/com/android/settings/tb132fu/dolby/EqualizerEditor.java
+new file mode 100644
+index 0000000000000000000000000000000000000000..99e54ca7282de7b7625c324b65374a42b4263d6b
+--- /dev/null
++++ b/src/com/android/settings/tb132fu/dolby/EqualizerEditor.java
+@@ -0,0 +1,124 @@
++/*
++ * Copyright (C) 2026 Pure Pixel
++ * SPDX-License-Identifier: Apache-2.0
++ */
++package com.android.settings.tb132fu.dolby;
++
++import android.app.AlertDialog;
++import android.content.Context;
++import android.view.Gravity;
++import android.view.ViewGroup;
++import android.view.Window;
++import android.widget.LinearLayout;
++import android.widget.ScrollView;
++import android.widget.SeekBar;
++import android.widget.TextView;
++
++import com.android.settings.R;
++
++import java.util.Locale;
++import java.util.function.Consumer;
++
++/** Edits Lenovo's actual 20-band layout. No DSP changes until Apply. */
++final class EqualizerEditor {
++    private static final int[] HZ = {47, 141, 234, 328, 469, 656, 844, 1031, 1313, 1688,
++            2250, 3000, 3750, 4688, 5813, 7125, 9000, 11250, 13875, 19688};
++
++    private EqualizerEditor() {}
++
++    static boolean supports(LenovoDap.Route route, int[] values) {
++        if (!DapProtocol.Control.EQUALIZER.accepts(values) || route == LenovoDap.Route.OTHER) {
++            return false;
++        }
++        for (int gain : values) {
++            if (gain > 0) return false;
++        }
++        return true;
++    }
++
++    static AlertDialog show(Context context, LenovoDap.Route route, int[] current,
++            Consumer<int[]> apply) {
++        if (!supports(route, current)) throw new IllegalArgumentException("Unsupported EQ");
++        int[] staged = current.clone();
++        float density = context.getResources().getDisplayMetrics().density;
++        int dp = Math.round(density * 16);
++        int width = context.getResources().getConfiguration().screenWidthDp;
++        boolean wide = width >= 820 && context.getResources().getConfiguration().fontScale <= 1.2f;
++        ScrollView scroll = new ScrollView(context);
++        LinearLayout list = new LinearLayout(context);
++        list.setOrientation(LinearLayout.VERTICAL);
++        list.setPaddingRelative(dp, dp, dp, dp);
++        scroll.addView(list);
++        TextView hint = new TextView(context);
++        hint.setText(R.string.tb132fu_dolby_eq_hint);
++        hint.setPaddingRelative(dp / 2, 0, dp / 2, dp / 2);
++        list.addView(hint);
++        LinearLayout columns = new LinearLayout(context);
++        columns.setOrientation(LinearLayout.HORIZONTAL);
++        list.addView(columns);
++        LinearLayout[] groups = new LinearLayout[wide ? 2 : 1];
++        for (int i = 0; i < groups.length; ++i) {
++            groups[i] = new LinearLayout(context);
++            groups[i].setOrientation(LinearLayout.VERTICAL);
++            groups[i].setPaddingRelative(dp / 2, 0, dp / 2, 0);
++            columns.addView(groups[i], new LinearLayout.LayoutParams(
++                    0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
++        }
++        SeekBar[] controls = new SeekBar[HZ.length];
++        for (int i = 0; i < HZ.length; i++) {
++            final int band = i;
++            LinearLayout row = new LinearLayout(context);
++            row.setGravity(Gravity.CENTER_VERTICAL);
++            TextView frequency = new TextView(context);
++            String label = context.getString(R.string.tb132fu_dolby_hz, HZ[i]);
++            frequency.setText(label);
++            frequency.setMinWidth(5 * dp);
++            row.addView(frequency);
++            SeekBar seek = controls[i] = new SeekBar(context);
++            seek.setMin(-100);
++            seek.setMax(0);
++            seek.setKeyProgressIncrement(5);
++            seek.setContentDescription(label);
++            row.addView(seek, new LinearLayout.LayoutParams(0, 3 * dp, 1f));
++            TextView level = new TextView(context);
++            level.setMinWidth(3 * dp);
++            level.setGravity(Gravity.END);
++            row.addView(level, ViewGroup.LayoutParams.WRAP_CONTENT,
++                    ViewGroup.LayoutParams.WRAP_CONTENT);
++            groups[wide && i >= HZ.length / 2 ? 1 : 0].addView(row);
++            seek.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
++                @Override public void onProgressChanged(SeekBar bar, int value, boolean fromUser) {
++                    staged[band] = value;
++                    level.setText(format(value));
++                    bar.setStateDescription(format(value));
++                }
++                @Override public void onStartTrackingTouch(SeekBar bar) {}
++                @Override public void onStopTrackingTouch(SeekBar bar) {}
++            });
++            seek.setProgress(current[i]);
++            level.setText(format(current[i]));
++            seek.setStateDescription(format(current[i]));
++        }
++        AlertDialog dialog = new AlertDialog.Builder(context)
++                .setTitle(R.string.tb132fu_dolby_geq)
++                .setView(scroll)
++                .setPositiveButton(R.string.tb132fu_dolby_apply,
++                        (dlg, which) -> apply.accept(staged.clone()))
++                .setNegativeButton(android.R.string.cancel, null)
++                .setNeutralButton(R.string.tb132fu_dolby_flat, null)
++                .show();
++        Window window = dialog.getWindow();
++        if (wide && window != null) {
++            window.setLayout(Math.round(Math.min(980, width - 40) * density),
++                    ViewGroup.LayoutParams.WRAP_CONTENT);
++        }
++        dialog.getButton(AlertDialog.BUTTON_NEUTRAL).setOnClickListener(v -> {
++            for (SeekBar band : controls) band.setProgress(0);
++        });
++        return dialog;
++    }
++
++    private static String format(int value) {
++        return String.format(Locale.getDefault(), "%d", value);
++    }
++}
+diff --git a/src/com/android/settings/tb132fu/dolby/LenovoDap.java b/src/com/android/settings/tb132fu/dolby/LenovoDap.java
+new file mode 100644
+index 0000000000000000000000000000000000000000..ad7dbfb7b977e22af98354a9cc75e66fb0236ec1
+--- /dev/null
++++ b/src/com/android/settings/tb132fu/dolby/LenovoDap.java
+@@ -0,0 +1,182 @@
++/*
++ * Copyright (C) 2026 Pure Pixel
++ * SPDX-License-Identifier: Apache-2.0
++ */
++package com.android.settings.tb132fu.dolby;
++
++import android.media.AudioAttributes;
++import android.media.AudioDeviceAttributes;
++import android.media.AudioDeviceInfo;
++import android.media.AudioManager;
++import android.media.audiofx.AudioEffect;
++
++import java.util.EnumMap;
++import java.util.List;
++import java.util.function.BooleanSupplier;
++
++/** A short-lived connection to the fitted effect on the current media route. */
++final class LenovoDap implements DapProtocol.Port, AutoCloseable {
++    private static final java.util.UUID DAP_TYPE =
++            java.util.UUID.fromString("46d279d9-9be7-453d-9d7c-ef937f675587");
++    static final AudioAttributes MEDIA = new AudioAttributes.Builder()
++            .setUsage(AudioAttributes.USAGE_MEDIA).build();
++
++    enum Route {
++        SPEAKER, HEADPHONES, WIRELESS, OTHER
++    }
++
++    static final class State {
++        final Route route;
++        final boolean active;
++        final int profile;
++        final boolean writable;
++        final EnumMap<DapProtocol.Control, int[]> parameters = new EnumMap<>(DapProtocol.Control.class);
++
++        State(Route route, boolean active, int profile, boolean writable) {
++            this.route = route;
++            this.active = active;
++            this.profile = profile;
++            this.writable = writable;
++        }
++    }
++
++    private final BooleanSupplier mCurrent;
++    private final AudioManager mManager;
++    private final AudioDeviceAttributes mEndpoint;
++    private final AudioEffect mEffect;
++    private final DapProtocol mProtocol;
++
++    static boolean advertised() {
++        try {
++            AudioEffect.Descriptor[] descriptors = AudioEffect.queryEffects();
++            if (descriptors == null) return false;
++            for (AudioEffect.Descriptor descriptor : descriptors) {
++                if (descriptor != null && DapProtocol.EFFECT.equals(descriptor.uuid)
++                        && DAP_TYPE.equals(descriptor.type)) return true;
++            }
++        } catch (RuntimeException ignored) {
++            // The media service can be unavailable during boot or a server restart.
++        }
++        return false;
++    }
++
++    private static AudioDeviceAttributes endpoint(AudioManager manager) {
++        List<AudioDeviceAttributes> targets = manager.getDevicesForAttributes(MEDIA);
++        return targets.size() == 1 ? targets.get(0) : null;
++    }
++
++    private static Route classify(AudioDeviceAttributes endpoint) {
++        if (endpoint == null) return Route.OTHER;
++        return switch (endpoint.getType()) {
++            case AudioDeviceInfo.TYPE_BUILTIN_SPEAKER -> Route.SPEAKER;
++            case AudioDeviceInfo.TYPE_WIRED_HEADSET, AudioDeviceInfo.TYPE_WIRED_HEADPHONES,
++                    AudioDeviceInfo.TYPE_USB_HEADSET, AudioDeviceInfo.TYPE_BLE_HEADSET -> Route.HEADPHONES;
++            case AudioDeviceInfo.TYPE_BLUETOOTH_A2DP -> Route.WIRELESS;
++            default -> Route.OTHER;
++        };
++    }
++
++    private boolean sameEndpoint() {
++        return mEndpoint != null && mEndpoint.equals(endpoint(mManager));
++    }
++
++    LenovoDap(AudioManager manager, BooleanSupplier current) {
++        mCurrent = current;
++        mManager = manager;
++        mEndpoint = endpoint(manager);
++        if (classify(mEndpoint) == Route.OTHER || manager.getMode() != AudioManager.MODE_NORMAL
++                || !advertised()) {
++            throw new UnsupportedOperationException("No supported media output");
++        }
++        mEffect = new AudioEffect(AudioEffect.EFFECT_TYPE_NULL, DapProtocol.EFFECT, 0, 0);
++        try {
++            if (!DapProtocol.EFFECT.equals(mEffect.getDescriptor().uuid)
++                    || !DAP_TYPE.equals(mEffect.getDescriptor().type)) {
++                throw new IllegalStateException("Unexpected audio effect");
++            }
++            mProtocol = new DapProtocol(this);
++            mProtocol.verifyDevice();
++        } catch (RuntimeException e) {
++            mEffect.release();
++            throw e;
++        }
++    }
++
++    @Override public int read(int key, byte[] data) {
++        return mEffect.getParameter(key, data);
++    }
++
++    @Override public int write(int key, byte[] data) {
++        if (!hasControl() || localEnabled()) throw new IllegalStateException("Output changed");
++        return mEffect.setParameter(key, data);
++    }
++
++    @Override public boolean hasControl() {
++        return mCurrent.getAsBoolean() && mEffect.hasControl()
++                && mManager.getMode() == AudioManager.MODE_NORMAL
++                && sameEndpoint() && mCurrent.getAsBoolean();
++    }
++
++    @Override public boolean localEnabled() {
++        return mEffect.getEnabled();
++    }
++
++    State snapshot() {
++        if (!sameEndpoint()) throw new IllegalStateException("Output changed");
++        boolean active = mProtocol.active();
++        int id = active ? mProtocol.profile() : -1;
++        State state = new State(classify(mEndpoint), active, id, hasControl());
++        if (active) {
++            for (DapProtocol.Control control : DapProtocol.Control.values()) {
++                if (!applies(state.route, control)) continue;
++                try {
++                    state.parameters.put(control, mProtocol.read(control, id));
++                } catch (IllegalStateException | IllegalArgumentException unsupported) {
++                    // An unreadable value must never be displayed as Off or written as a default.
++                }
++            }
++        }
++        if (!sameEndpoint() || mProtocol.active() != active || (active && mProtocol.profile() != id)) {
++            throw new IllegalStateException("Audio state changed");
++        }
++        return state;
++    }
++
++    static boolean applies(Route route, DapProtocol.Control control) {
++        return switch (control) {
++            case HEADPHONES, BASS -> route == Route.HEADPHONES;
++            case SPEAKERS -> route == Route.SPEAKER;
++            default -> route != Route.OTHER;
++        };
++    }
++
++    void resumeProfiles() {
++        mProtocol.resumeProfiles();
++    }
++
++    void profile(int from, int to) {
++        mProtocol.changeProfile(from, to);
++    }
++
++    void update(int id, DapProtocol.Control control, int... values) {
++        Route route = classify(mEndpoint);
++        if (!applies(route, control)) throw new IllegalArgumentException("Wrong output");
++        if (control == DapProtocol.Control.EQUALIZER
++                && mProtocol.read(DapProtocol.Control.GRAPHIC_ENABLED, id)[0] != 1) {
++            throw new IllegalStateException("Equalizer is off");
++        }
++        if (control == DapProtocol.Control.DIALOGUE_AMOUNT
++                && mProtocol.read(DapProtocol.Control.DIALOGUE, id)[0] != 1) {
++            throw new IllegalStateException("Dialogue enhancer is off");
++        }
++        mProtocol.write(control, id, values);
++    }
++
++    void reset(int profile) {
++        mProtocol.reset(profile);
++    }
++
++    @Override public void close() {
++        mEffect.release();
 +    }
 +}
 diff --git a/tests/robotests/src/com/android/settings/DisplaySettingsTest.java b/tests/robotests/src/com/android/settings/DisplaySettingsTest.java
@@ -3885,6 +5576,43 @@ index 494b1305b8105f35d17256eda08a27c5d5a3c445..3da8952f9b086728cf5c592e13f3f756
 +        }
 +    }
  }
+diff --git a/tests/robotests/src/com/android/settings/tb132fu/Tb132fuColorManagementPreferenceControllerTest.java b/tests/robotests/src/com/android/settings/tb132fu/Tb132fuColorManagementPreferenceControllerTest.java
+new file mode 100644
+index 0000000000000000000000000000000000000000..9795f628405f934157e45f9819da2cbe3945e8cc
+--- /dev/null
++++ b/tests/robotests/src/com/android/settings/tb132fu/Tb132fuColorManagementPreferenceControllerTest.java
+@@ -0,0 +1,31 @@
++/*
++ * Copyright (C) 2026 The Android Open Source Project
++ * SPDX-License-Identifier: Apache-2.0
++ */
++package com.android.settings.tb132fu;
++
++import static com.android.settings.tb132fu.Tb132fuColorManagementPreferenceController.supportsControls;
++
++import static org.junit.Assert.assertFalse;
++import static org.junit.Assert.assertTrue;
++
++import org.junit.Test;
++
++public final class Tb132fuColorManagementPreferenceControllerTest {
++    private static final int[] OUTPUTS = {0, 7, 9};
++    private static final int[] CHOICES = {0, 2, 256, 257};
++
++    @Test
++    public void allSpacesAndModesRequired() {
++        assertTrue(supportsControls(OUTPUTS, CHOICES));
++        assertTrue(supportsControls(new int[]{9, 7, 0, 11}, new int[]{257, 2, 0, 256}));
++        assertFalse(supportsControls(new int[]{0}, CHOICES));
++        assertFalse(supportsControls(new int[]{0, 7}, CHOICES));
++        assertFalse(supportsControls(new int[]{0, 9}, CHOICES));
++        assertFalse(supportsControls(new int[]{7, 9}, CHOICES));
++        assertFalse(supportsControls(OUTPUTS, new int[]{}));
++        assertFalse(supportsControls(OUTPUTS, new int[]{0, 2}));
++        assertFalse(supportsControls(OUTPUTS, new int[]{0, 2, 256}));
++        assertFalse(supportsControls(OUTPUTS, new int[]{0, 2, 257}));
++    }
++}
 diff --git a/tests/robotests/src/com/android/settings/tb132fu/Tb132fuRefreshRatePreferenceControllerTest.java b/tests/robotests/src/com/android/settings/tb132fu/Tb132fuRefreshRatePreferenceControllerTest.java
 new file mode 100644
 index 0000000000000000000000000000000000000000..31d81af7e831754058951ff2ca3a25e16e6e54d3
@@ -3923,6 +5651,97 @@ index 0000000000000000000000000000000000000000..31d81af7e831754058951ff2ca3a25e1
 +                .isEqualTo(Tb132fuRefreshRatePreferenceController.MODE_FORCE_120);
 +    }
 +}
+diff --git a/tests/robotests/src/com/android/settings/tb132fu/Tb132fuTouchDurationPreferenceControllerTest.java b/tests/robotests/src/com/android/settings/tb132fu/Tb132fuTouchDurationPreferenceControllerTest.java
+new file mode 100644
+index 0000000000000000000000000000000000000000..34096b8060f487a4a90ff5055b0bb3f4d7a82344
+--- /dev/null
++++ b/tests/robotests/src/com/android/settings/tb132fu/Tb132fuTouchDurationPreferenceControllerTest.java
+@@ -0,0 +1,85 @@
++/*
++ * Copyright (C) 2026 The Android Open Source Project
++ * SPDX-License-Identifier: Apache-2.0
++ */
++package com.android.settings.tb132fu;
++
++import static com.google.common.truth.Truth.assertThat;
++
++import static org.mockito.Mockito.mock;
++import static org.mockito.Mockito.never;
++import static org.mockito.Mockito.verify;
++import static org.mockito.Mockito.when;
++
++import android.content.Context;
++import android.os.VibrationAttributes;
++import android.os.VibrationEffect;
++import android.os.Vibrator;
++import android.provider.Settings;
++
++import androidx.test.core.app.ApplicationProvider;
++
++import com.android.settingslib.widget.SliderPreference;
++
++import org.junit.Before;
++import org.junit.Test;
++import org.junit.runner.RunWith;
++import org.robolectric.RobolectricTestRunner;
++import org.robolectric.shadows.ShadowBuild;
++
++@RunWith(RobolectricTestRunner.class)
++public final class Tb132fuTouchDurationPreferenceControllerTest {
++    private static final String KEY = Settings.Secure.TB132FU_TOUCH_FEEDBACK_DURATION_MS;
++    private final SliderPreference mSlider = mock(SliderPreference.class);
++    private final Vibrator mVibrator = mock(Vibrator.class);
++    private Context mContext;
++    private Tb132fuTouchDurationPreferenceController mController;
++
++    @Before
++    public void setUp() {
++        ShadowBuild.setDevice("TB132FU");
++        mContext = org.mockito.Mockito.spy(ApplicationProvider.getApplicationContext());
++        when(mContext.getSystemService(Context.VIBRATOR_SERVICE)).thenReturn(mVibrator);
++        when(mVibrator.hasVibrator()).thenReturn(true);
++        when(mSlider.isEnabled()).thenReturn(true);
++        Settings.Secure.putInt(mContext.getContentResolver(), KEY, 0);
++        mController = new Tb132fuTouchDurationPreferenceController(mContext, KEY);
++    }
++
++    @Test
++    public void durationRoundTrip_defaultRestoresOriginalEffects() {
++        assertThat(mController.getSliderPosition()).isEqualTo(mController.getMax());
++        for (int ms = 15; ms <= 60; ms++) {
++            assertThat(mController.setSliderPosition(ms)).isTrue();
++            assertThat(mController.getSliderPosition()).isEqualTo(ms);
++        }
++        assertThat(mController.setSliderPosition(mController.getMax())).isTrue();
++        assertThat(Settings.Secure.getInt(mContext.getContentResolver(), KEY, -1)).isEqualTo(0);
++    }
++
++    @Test
++    public void invalidValue_doesNotPersistOrOverwrite() {
++        Settings.Secure.putInt(mContext.getContentResolver(), KEY, 999);
++        assertThat(mController.getSliderPosition()).isEqualTo(mController.getMax());
++        assertThat(mController.setSliderPosition(14)).isFalse();
++        assertThat(mController.setSliderPosition(62)).isFalse();
++        assertThat(Settings.Secure.getInt(mContext.getContentResolver(), KEY, -1)).isEqualTo(999);
++    }
++
++    @Test
++    public void preview_playsSelectedPulseOnceAndNeverOnRebind() {
++        assertThat(mController.onPreferenceChange(mSlider, 36)).isTrue();
++        mController.updateState(mSlider);
++        verify(mVibrator).vibrate(
++                VibrationEffect.createOneShot(36, VibrationEffect.DEFAULT_AMPLITUDE),
++                VibrationAttributes.createForUsage(VibrationAttributes.USAGE_TOUCH));
++    }
++
++    @Test
++    public void disabledSlider_doesNotWriteOrPlay() {
++        when(mSlider.isEnabled()).thenReturn(false);
++        assertThat(mController.onPreferenceChange(mSlider, 36)).isFalse();
++        assertThat(mController.getSliderPosition()).isEqualTo(mController.getMax());
++        verify(mVibrator, never()).hasVibrator();
++    }
++}
 diff --git a/tests/robotests/src/com/android/settings/tb132fu/Tb132fuUtilsTest.java b/tests/robotests/src/com/android/settings/tb132fu/Tb132fuUtilsTest.java
 new file mode 100644
 index 0000000000000000000000000000000000000000..4128ede829ca60d4ff74d0785037825932e3d3a4
@@ -3956,6 +5775,221 @@ index 0000000000000000000000000000000000000000..4128ede829ca60d4ff74d07850378259
 +    @Test
 +    public void neitherNameMatches_isNotTb132fu() {
 +        assertThat(Tb132fuUtils.isTb132fu("other", "other_vendor")).isFalse();
++    }
++}
+diff --git a/tests/robotests/src/com/android/settings/tb132fu/dolby/DapProtocolTest.java b/tests/robotests/src/com/android/settings/tb132fu/dolby/DapProtocolTest.java
+new file mode 100644
+index 0000000000000000000000000000000000000000..cdbc7c33c95a62c9b067cad4aa32bd5b0519c3d8
+--- /dev/null
++++ b/tests/robotests/src/com/android/settings/tb132fu/dolby/DapProtocolTest.java
+@@ -0,0 +1,209 @@
++/*
++ * Copyright (C) 2026 Pure Pixel
++ * SPDX-License-Identifier: Apache-2.0
++ */
++package com.android.settings.tb132fu.dolby;
++
++import static org.junit.Assert.assertArrayEquals;
++import static org.junit.Assert.assertEquals;
++import static org.junit.Assert.assertFalse;
++import static org.junit.Assert.assertThrows;
++import static org.junit.Assert.assertTrue;
++
++import com.android.settings.tb132fu.dolby.DapProtocol.Control;
++
++import org.junit.Test;
++
++import java.nio.ByteBuffer;
++import java.nio.ByteOrder;
++
++/** Recorded response sizes and parameter layout for the Lenovo DAP playback engine. */
++public final class DapProtocolTest {
++    private static final class Fixture implements DapProtocol.Port {
++        int profile = 3;
++        int engine = 1;
++        int profiles = 9;
++        int leveler = 1;
++        boolean owns = true;
++        boolean localEnabled;
++        boolean oldOnce;
++        boolean loseOnWrite;
++        boolean ignoreEnable;
++        boolean changeOnSecondRead;
++        int profileReads;
++        int deficit;
++        int writes;
++        int[] message;
++        int[] gains = new int[20];
++
++        @Override public boolean hasControl() { return owns; }
++        @Override public boolean localEnabled() { return localEnabled; }
++
++        @Override public int read(int key, byte[] data) {
++            ByteBuffer b = ByteBuffer.wrap(data).order(ByteOrder.LITTLE_ENDIAN);
++            switch (key) {
++                case 5 -> b.putInt(engine);
++                case 0x03000005 -> b.putInt(profiles);
++                case 0x04000005 -> b.putInt(3);
++                case 0x0a000005 -> {
++                    if (changeOnSecondRead && ++profileReads == 2) profile = 2;
++                    b.putInt(profile);
++                }
++                case 0x0d000005 -> b.putInt(0);
++                case 0x01670305 -> {
++                    b.putInt(oldOnce && writes > 0 ? 1 : leveler);
++                    if (writes > 0) oldOnce = false;
++                }
++                case 0x016e0305 -> b.asIntBuffer().put(gains);
++                default -> throw new AssertionError("Unexpected parameter");
++            }
++            return data.length - deficit;
++        }
++
++        @Override public int write(int key, byte[] data) {
++            assertEquals(5, key);
++            assertTrue(owns);
++            assertFalse(localEnabled);
++            message = new int[data.length / 4];
++            ByteBuffer.wrap(data).order(ByteOrder.LITTLE_ENDIAN).asIntBuffer().get(message);
++            switch (message[0]) {
++                case 0 -> {
++                    assertArrayEquals(new int[]{0, 1, 1}, message);
++                    if (!ignoreEnable) engine = message[2];
++                }
++                case 0x0a000000 -> profile = message[2];
++                case 0x0c000000 -> gains = new int[20];
++                case 0x01000000 -> {
++                    if (message[3] == 110) System.arraycopy(message, 4, gains, 0, 20);
++                    else if (message[3] == 103) leveler = message[4];
++                    else throw new AssertionError("Unexpected control");
++                }
++                default -> throw new AssertionError("Unexpected request");
++            }
++            ++writes;
++            if (loseOnWrite) owns = false;
++            return 0;
++        }
++    }
++
++    private final Fixture mPort = new Fixture();
++    private final DapProtocol mDap = new DapProtocol(mPort);
++
++    @Test public void openingPage_doesNotWriteOrEnableOutputMix() {
++        mDap.verifyDevice();
++        assertTrue(mDap.active());
++        assertEquals(3, mDap.profile());
++        assertEquals(0, mPort.writes);
++        mDap.resumeProfiles();
++        assertEquals(0, mPort.writes);
++        assertFalse(mPort.localEnabled);
++    }
++
++    @Test public void storedOff_openingDoesNotWrite_explicitResumePreservesProfile() {
++        mPort.engine = 0;
++        mPort.gains[3] = -100;
++        mPort.leveler = 0;
++        mDap.verifyDevice();
++        assertFalse(mDap.active());
++        assertThrows(IllegalStateException.class, () -> mDap.changeProfile(3, 1));
++        assertEquals(0, mPort.writes);
++        mDap.resumeProfiles();
++        assertArrayEquals(new int[]{0, 1, 1}, mPort.message);
++        assertTrue(mDap.active());
++        assertEquals(3, mDap.profile());
++        assertEquals(-100, mDap.read(Control.EQUALIZER, 3)[3]);
++        assertEquals(0, mDap.read(Control.LEVELER, 3)[0]);
++        mDap.resumeProfiles();
++        assertEquals(1, mPort.writes);
++        assertFalse(mPort.localEnabled);
++    }
++
++    @Test public void resume_rejectsUnsupportedProfileAndLostControl() {
++        mPort.engine = 0;
++        mPort.profile = 8;
++        assertThrows(IllegalStateException.class, mDap::resumeProfiles);
++        assertEquals(0, mPort.writes);
++        mPort.profile = 1;
++        mPort.loseOnWrite = true;
++        assertThrows(IllegalStateException.class, mDap::resumeProfiles);
++        assertEquals(1, mPort.writes);
++        assertFalse(mPort.localEnabled);
++    }
++
++    @Test public void resume_doesNotWriteOnProfileChangeOrActiveOutputMix() {
++        mPort.engine = 0;
++        mPort.changeOnSecondRead = true;
++        assertThrows(IllegalStateException.class, mDap::resumeProfiles);
++        mPort.localEnabled = true;
++        assertThrows(IllegalStateException.class, mDap::resumeProfiles);
++        assertEquals(0, mPort.writes);
++    }
++
++    @Test public void resume_unconfirmedWriteFailsWithoutRepeatedCommands() {
++        mPort.engine = 0;
++        mPort.ignoreEnable = true;
++        assertThrows(IllegalStateException.class, mDap::resumeProfiles);
++        assertEquals(1, mPort.writes);
++        assertFalse(mDap.active());
++    }
++
++    @Test public void profileIds_rejectCaptureAndMobility() {
++        for (int i = 4; i <= 8; i++) {
++            int invalid = i;
++            assertThrows(IllegalStateException.class, () -> mDap.changeProfile(3, invalid));
++            assertThrows(IllegalStateException.class, () -> mDap.reset(invalid));
++        }
++        assertEquals(0, mPort.writes);
++        mDap.changeProfile(3, 2);
++        assertEquals(2, mDap.profile());
++    }
++
++    @Test public void wrongDeviceOrShortRead_neverFillsDefaults() {
++        mPort.profiles = 4;
++        assertThrows(IllegalStateException.class, mDap::verifyDevice);
++        mPort.profiles = 9;
++        mPort.deficit = 4;
++        assertThrows(IllegalStateException.class, () -> mDap.read(Control.EQUALIZER, 3));
++        assertThrows(IllegalStateException.class, mDap::active);
++        assertEquals(0, mPort.writes);
++    }
++
++    @Test public void equalizer_checksBoundsAndReset() {
++        int[] bands = new int[20];
++        assertThrows(IllegalArgumentException.class,
++                () -> mDap.write(Control.EQUALIZER, 3, new int[19]));
++        for (int gain : new int[]{-101, 1, 101}) {
++            bands[19] = gain;
++            assertThrows(IllegalArgumentException.class, () -> mDap.write(Control.EQUALIZER, 3, bands));
++        }
++        assertEquals(0, mPort.writes);
++        bands[19] = -25;
++        mDap.write(Control.EQUALIZER, 3, bands);
++        assertEquals(24, mPort.message.length);
++        assertEquals(21, mPort.message[1]);
++        assertEquals(-25, mPort.message[23]);
++        assertArrayEquals(bands, mDap.read(Control.EQUALIZER, 3));
++        mDap.reset(3);
++        assertArrayEquals(new int[]{0x0c000000, 1, 3}, mPort.message);
++        assertArrayEquals(new int[20], mDap.read(Control.EQUALIZER, 3));
++    }
++
++    @Test public void delayedReadback_rechecksWithoutWritingTwice() {
++        mPort.oldOnce = true;
++        mDap.write(Control.LEVELER, 3, 0);
++        assertEquals(1, mPort.writes);
++        assertArrayEquals(new int[]{0x01000000, 2, 3, 103, 0}, mPort.message);
++    }
++
++    @Test public void ownerLoss_orNewOutput_stopsTheTransaction() {
++        mPort.loseOnWrite = true;
++        assertThrows(IllegalStateException.class, () -> mDap.write(Control.LEVELER, 3, 0));
++        assertThrows(IllegalStateException.class, mDap::resumeProfiles);
++        assertEquals(1, mPort.writes);
++        mPort.localEnabled = true;
++        mPort.owns = true;
++        assertThrows(IllegalStateException.class, mDap::verifyDevice);
++        assertThrows(IllegalStateException.class, () -> mDap.changeProfile(3, 0));
++        assertEquals(1, mPort.writes);
 +    }
 +}
 diff --git a/tests/unit/src/com/android/settings/display/ColorModePreferenceFragmentTest.java b/tests/unit/src/com/android/settings/display/ColorModePreferenceFragmentTest.java

@@ -1,15 +1,18 @@
-# Pure Pixel 17.2 R12 Android platform integration
+# Pure Pixel 17.2 R13 Android platform integration
 
 Source-only Android 17.2 QPR2 platform patches for the Lenovo Tab P11 Pro Gen 2
-(TB132FU). R12 uses the Android 17.2 QPR2 platform base and the December 1, 2026
-platform security level. About tablet reports the shared Linux 6.12.119 K6 kernel.
+(TB132FU). R13 uses the Android 17.2 QPR2 platform base and the December 1, 2026
+platform security level. About tablet reports the shared Linux 6.12.119 K7 kernel.
 
-- [R12 Android device tree](https://github.com/error311/android_device_lenovo_tb132fu/tree/purepixel17-r12-k6)
-- [Linux 6.12.119 K6 source](https://github.com/error311/tb132fu-kernel/tree/purepixel17-r12-k6)
+- [R13 Android device tree](https://github.com/error311/android_device_lenovo_tb132fu/tree/purepixel17-r13-k7)
+- [Linux 6.12.119 K7 source](https://github.com/error311/tb132fu-kernel/tree/purepixel17-r13-k7)
 - [Pure Pixel 17 R7 platform branch](https://github.com/error311/purepixel17-tb132fu-platform/tree/purepixel17-tb132fu-r7)
 - [Pure Pixel 17 R6 platform branch](https://github.com/error311/purepixel17-tb132fu-platform/tree/purepixel17-tb132fu-r6)
 
-R12 updates the Settings kernel identity to K6. It retains the Android 17.2 QPR2 platform and the existing media and interface improvements.
+R13 includes changes to print preview, picture-in-picture and video rendering.
+Settings adds touch vibration length, display color management, separate
+Vibrant intensity controls for SDR and HDR, and Dolby Atmos profiles.
+The stock vendor partition retains its December 5, 2024 security patch level.
 
 ## Apply the patch set
 
@@ -36,7 +39,8 @@ fixed Updater and use the `tb132fu-v2.json` release feed.
 
 ## OTA developer tools
 
-`tools/generate-ota-feed.sh` renders updater feed data from an already audited
-OTA and a supplied HTTPS download URL. `tools/tb132fu-k1-ota-assertions.py`
+`tools/generate-ota-feed.sh` renders updater feed data from an audited
+OTA and a supplied HTTPS download URL. It recognizes the classic recovery
+packages for Pure Pixel R7 through R13. `tools/tb132fu-k1-ota-assertions.py`
 supplies and checks classic recovery device admission for the unlocked slot-A
 K1 OTA. These host tools operate on local inputs.

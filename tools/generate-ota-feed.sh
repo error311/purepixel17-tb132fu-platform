@@ -75,13 +75,13 @@ case "$ota_type" in
 esac
 spl_pattern='^2026-08-[0-9][0-9]$'
 version=17
-if [[ "$build" == PurePixel17.TB132FU.R7 || "$build" == PurePixel17.2.TB132FU.R8 ]]; then
+if [[ "$build" == PurePixel17.TB132FU.R7 || ( "$build" == PurePixel17.2.TB132FU.R8 || "$build" == PurePixel17.2.TB132FU.R9 || "$build" == PurePixel17.2.TB132FU.R10 || "$build" == PurePixel17.2.TB132FU.R11 || "$build" == PurePixel17.2.TB132FU.R12 || "$build" == PurePixel17.2.TB132FU.R13 ) ]]; then
     [[ "$ota_type" == BLOCK ]] || {
-        printf 'Pure Pixel R7 and R8 require a classic BLOCK OTA.\n' >&2
+        printf 'Pure Pixel R7 through R13 require a classic BLOCK OTA.\n' >&2
         exit 1
     }
     spl_pattern='^2026-11-01$'
-    if [[ "$build" == PurePixel17.2.TB132FU.R8 ]]; then
+    if [[ ( "$build" == PurePixel17.2.TB132FU.R8 || "$build" == PurePixel17.2.TB132FU.R9 || "$build" == PurePixel17.2.TB132FU.R10 || "$build" == PurePixel17.2.TB132FU.R11 || "$build" == PurePixel17.2.TB132FU.R12 || "$build" == PurePixel17.2.TB132FU.R13 ) ]]; then
         spl_pattern='^2026-12-01$'
         version=17.2
     fi
@@ -90,7 +90,7 @@ fi
 # Signed R7 and R8 metadata uses the fitted Lenovo device name.
 [[ "$device" == tb132fu ||
     ( "$device" == TB132FU &&
-      ( "$build" == PurePixel17.TB132FU.R7 || "$build" == PurePixel17.2.TB132FU.R8 ) ) ]] || {
+      ( "$build" == PurePixel17.TB132FU.R7 || ( "$build" == PurePixel17.2.TB132FU.R8 || "$build" == PurePixel17.2.TB132FU.R9 || "$build" == PurePixel17.2.TB132FU.R10 || "$build" == PurePixel17.2.TB132FU.R11 || "$build" == PurePixel17.2.TB132FU.R12 || "$build" == PurePixel17.2.TB132FU.R13 ) ) ) ]] || {
     printf 'Refusing OTA for device: %s\n' "${device:-missing}" >&2
     exit 1
 }

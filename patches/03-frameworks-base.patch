@@ -1,3 +1,22 @@
+diff --git a/core/java/android/app/ActivityManagerInternal.java b/core/java/android/app/ActivityManagerInternal.java
+index a5a7f22ff330057fae074a345e1298585beda653..4569a4e423a24a00c7d9c6eab536e387f0e148ed 100644
+--- a/core/java/android/app/ActivityManagerInternal.java
++++ b/core/java/android/app/ActivityManagerInternal.java
+@@ -1098,6 +1098,14 @@ public abstract class ActivityManagerInternal {
+     @Nullable
+     public abstract List<Integer> getIsolatedProcesses(int uid);
+ 
++    /**
++     * Capture the calling print process now. Running the returned action requests
++     * a normal, temporary CPU window for a document operation. A process restart
++     * invalidates the action, even if the PID and UID have been reused.
++     */
++    @Nullable
++    public abstract Runnable getPrintSourceWakeup(int pid, int uid);
++
+     /** @see ActivityManagerService#sendIntentSender */
+     public abstract int sendIntentSender(IIntentSender target, IBinder allowlistToken, int code,
+             Intent intent, String resolvedType,
 diff --git a/core/java/android/app/Instrumentation.java b/core/java/android/app/Instrumentation.java
 index dae7192e43034cce7dab635053075c6e71665e58..c010b8b0eebcf59b60f0d3718d03f5f0becef66c 100644
 --- a/core/java/android/app/Instrumentation.java
@@ -113,6 +132,50 @@ index 827d234caf2c1b4ac00f3f95001278388ba1052c..3154694c9f42e47b0f75a18302a1ef85
          }
  
          final String filenameArg = "--update_package=" + filename + "\n";
+diff --git a/core/java/android/print/PrintManager.java b/core/java/android/print/PrintManager.java
+index 9fee6f758960d5d94be653710838bd82c0a6f6db..62562699bd610e148f0d2e6b7c203c53ac75747a 100644
+--- a/core/java/android/print/PrintManager.java
++++ b/core/java/android/print/PrintManager.java
+@@ -185,6 +185,11 @@ public final class PrintManager {
+     public static final String EXTRA_PRINT_DOCUMENT_ADAPTER =
+             "android.print.intent.extra.EXTRA_PRINT_DOCUMENT_ADAPTER";
+ 
++    /** Optional system callback for work dispatched to a print document provider. */
++    @Hide
++    public static final String EXTRA_PRINT_SOURCE_WAKEUP =
++            "android.print.intent.extra.EXTRA_PRINT_SOURCE_WAKEUP";
++
+     @Hide
+     public static final int APP_ID_ANY = -2;
+ 
+diff --git a/core/java/android/provider/Settings.java b/core/java/android/provider/Settings.java
+index 5a55fe6542bbc068198c044d1d0f366c0a263d65..0d1f1126944085f2f6586ebd98237f9621dd4bde 100644
+--- a/core/java/android/provider/Settings.java
++++ b/core/java/android/provider/Settings.java
+@@ -8592,6 +8592,23 @@ public final class Settings {
+         @SuppressLint("NoSettingsProvider")
+         public static final String SHOW_IME_WITH_HARD_KEYBOARD = "show_ime_with_hard_keyboard";
+ 
++        /**
++         * Whether compatible peripherals may enable desktop-first mode on TB132FU.
++         * @hide
++         */
++        @Hide
++        public static final String TB132FU_AUTO_DESKTOP_WITH_PERIPHERALS =
++                "tb132fu_auto_desktop_with_peripherals";
++
++        /**
++         * Duration of simple TB132FU touch and keyboard pulses, in milliseconds.
++         * Values from 15 through 60 select a pulse. Zero preserves the original effects.
++         * @hide
++         */
++        @Hide
++        public static final String TB132FU_TOUCH_FEEDBACK_DURATION_MS =
++                "tb132fu_touch_feedback_duration_ms";
++
+         /**
+          * Whether to enable bounce keys for Physical Keyboard accessibility.
+          *
 diff --git a/core/java/android/view/View.java b/core/java/android/view/View.java
 index 4e910b69d1be763d9a990a62428a9b868d748860..8f03c74a8e903ac994b36118d7a2511d55984090 100644
 --- a/core/java/android/view/View.java
@@ -373,6 +436,62 @@ index 2aa66f7abc697401ba59b482e39dc4cd597191f0..2dc871a829239d9c153c579690a9ac3f
              colorMode = ActivityInfo.COLOR_MODE_DEFAULT;
          }
  
+diff --git a/core/java/com/android/internal/display/Tb132fuVibrant.java b/core/java/com/android/internal/display/Tb132fuVibrant.java
+new file mode 100644
+index 0000000000000000000000000000000000000000..6b5c57ed04120a4e33886e674967cdb6103a03ba
+--- /dev/null
++++ b/core/java/com/android/internal/display/Tb132fuVibrant.java
+@@ -0,0 +1,50 @@
++/*
++ * Copyright (C) 2026 The Android Open Source Project
++ * SPDX-License-Identifier: Apache-2.0
++ */
++package com.android.internal.display;
++
++import android.annotation.Hide;
++
++/**
++ * Per-user TB132FU Vibrant values shared by Settings and the display service.
++ * @hide
++ */
++@Hide
++public final class Tb132fuVibrant {
++    public static final String PICTURE_MODE = "mtk_color_mode";
++    public static final String INTENSITY = "tb132fu_vibrant_intensity";
++    public static final int VIBRANT = 1;
++    public static final int MAX_STEP = 5;
++    public static final int ORIGINAL_SDR = -3;
++
++    // Store the pair in one secure setting. Reset and user changes cannot tear the pair.
++    private static final int COUNT = 2 * MAX_STEP + 1;
++    public static final int DEFAULT = MAX_STEP * COUNT + MAX_STEP;
++
++    private Tb132fuVibrant() {}
++
++    public static int validated(int pair) {
++        return pair >= 0 && pair < COUNT * COUNT ? pair : DEFAULT;
++    }
++
++    public static int step(int pair, boolean hdr) {
++        int value = validated(pair);
++        return (hdr ? value % COUNT : value / COUNT) - MAX_STEP;
++    }
++
++    public static int withStep(int pair, boolean hdr, int step) {
++        if (step < -MAX_STEP || step > MAX_STEP) {
++            throw new IllegalArgumentException("Vibrant step out of range");
++        }
++        int sdrLevel = hdr ? step(pair, false) : step;
++        int hdrLevel = hdr ? step : step(pair, true);
++        return (sdrLevel + MAX_STEP) * COUNT + hdrLevel + MAX_STEP;
++    }
++
++    /** The primary CCORR interface accepts only bypass, SDR 1..11 or HDR 12..22. */
++    public static int command(int pictureMode, int pair, boolean hdr, boolean accessibility) {
++        if (pictureMode != VIBRANT || accessibility) return 0;
++        return (hdr ? COUNT : 0) + step(pair, hdr) + MAX_STEP + 1;
++    }
++}
 diff --git a/core/java/com/android/internal/util/PixelTabletAppProps.java b/core/java/com/android/internal/util/PixelTabletAppProps.java
 new file mode 100644
 index 0000000000000000000000000000000000000000..741afc620224a7af9d1da1c850342cb22ab8e896
@@ -750,10 +869,10 @@ index 0000000000000000000000000000000000000000..4d07c1dbe35f9e2c5c6a8bcad06a2ea6
 +    }
 +}
 diff --git a/libs/WindowManager/Shell/src/com/android/wm/shell/desktopmode/desktopfirst/DesktopDisplayModeController.kt b/libs/WindowManager/Shell/src/com/android/wm/shell/desktopmode/desktopfirst/DesktopDisplayModeController.kt
-index 06f5a916b896ed8f95147d9f61cdf9818e563a53..edb2939e240916b6e4eb5be5e75e5ff8fc81a2f4 100644
+index 06f5a916b896ed8f95147d9f61cdf9818e563a53..3581bb027f7dfd8d91ec65b8742a097eeea05727 100644
 --- a/libs/WindowManager/Shell/src/com/android/wm/shell/desktopmode/desktopfirst/DesktopDisplayModeController.kt
 +++ b/libs/WindowManager/Shell/src/com/android/wm/shell/desktopmode/desktopfirst/DesktopDisplayModeController.kt
-@@ -16,6 +16,7 @@
+@@ -16,18 +16,23 @@
  
  package com.android.wm.shell.desktopmode.desktopfirst
  
@@ -761,15 +880,23 @@ index 06f5a916b896ed8f95147d9f61cdf9818e563a53..edb2939e240916b6e4eb5be5e75e5ff8
  import android.app.WindowConfiguration.ACTIVITY_TYPE_STANDARD
  import android.app.WindowConfiguration.WINDOWING_MODE_FULLSCREEN
  import android.app.WindowConfiguration.WINDOWING_MODE_UNDEFINED
-@@ -24,6 +25,7 @@ import android.content.Context
+ import android.app.WindowConfiguration.windowingModeToString
+ import android.content.Context
++import android.database.ContentObserver
  import android.hardware.devicestate.DeviceState
  import android.hardware.devicestate.DeviceStateManager
  import android.hardware.input.InputManager
 +import android.os.Build
  import android.os.Handler
  import android.os.SystemProperties
++import android.os.UserHandle
  import android.provider.Settings
-@@ -46,6 +48,7 @@ import com.android.wm.shell.RootTaskDisplayAreaOrganizer
+ import android.provider.Settings.Global.DEVELOPMENT_FORCE_DESKTOP_MODE_ON_EXTERNAL_DISPLAYS
++import android.provider.Settings.Secure.TB132FU_AUTO_DESKTOP_WITH_PERIPHERALS
+ import android.util.IndentingPrintWriter
+ import android.view.Display.DEFAULT_DISPLAY
+ import android.view.IWindowManager
+@@ -46,6 +51,7 @@ import com.android.wm.shell.RootTaskDisplayAreaOrganizer
  import com.android.wm.shell.ShellTaskOrganizer
  import com.android.wm.shell.common.DisplayController
  import com.android.wm.shell.common.ShellExecutor
@@ -777,7 +904,24 @@ index 06f5a916b896ed8f95147d9f61cdf9818e563a53..edb2939e240916b6e4eb5be5e75e5ff8
  import com.android.wm.shell.desktopmode.desktopwallpaperactivity.DesktopWallpaperActivityTokenProvider
  import com.android.wm.shell.protolog.ShellProtoLogGroup.WM_SHELL_DESKTOP_MODE
  import com.android.wm.shell.shared.annotations.ShellMainThread
-@@ -276,8 +279,8 @@ class DesktopDisplayModeController(
+@@ -166,6 +172,16 @@ class DesktopDisplayModeController(
+ 
+     private fun onInit() {
+         shellCommandHandler.addDumpCallback(this::dump, this)
++        context.contentResolver.registerContentObserver(
++            Settings.Secure.getUriFor(TB132FU_AUTO_DESKTOP_WITH_PERIPHERALS),
++            false,
++            object : ContentObserver(mainHandler) {
++                override fun onChange(selfChange: Boolean) {
++                    updateDefaultDisplayWindowingMode()
++                }
++            },
++            UserHandle.USER_ALL,
++        )
+         shellController.addUserChangeListener(
+             object : UserChangeListener {
+                 override fun onUserChanged(newUserId: Int, userContext: Context) {
+@@ -276,8 +292,8 @@ class DesktopDisplayModeController(
          val wct = transitionWct ?: WindowContainerTransaction()
          wct.setWindowingMode(tdaInfo.token, targetDisplayWindowingMode)
          wct.setIsTaskMoveAllowed(tdaInfo.token, taskMoveAllowed)
@@ -788,7 +932,7 @@ index 06f5a916b896ed8f95147d9f61cdf9818e563a53..edb2939e240916b6e4eb5be5e75e5ff8
              .filter { it.activityType == ACTIVITY_TYPE_STANDARD }
              .forEach {
                  // With multi-desks, display windowing mode doesn't affect the windowing
-@@ -297,6 +300,22 @@ class DesktopDisplayModeController(
+@@ -297,6 +313,22 @@ class DesktopDisplayModeController(
          desktopWallpaperActivityTokenProvider.getToken(displayId)?.let { token ->
              wct.setWindowingMode(token, WINDOWING_MODE_FULLSCREEN)
          }
@@ -811,6 +955,29 @@ index 06f5a916b896ed8f95147d9f61cdf9818e563a53..edb2939e240916b6e4eb5be5e75e5ff8
          if (transitionWct == null) {
              if (displayId == DEFAULT_DISPLAY) {
                  // Directly apply the transaction on default display because the changes between
+@@ -350,6 +382,7 @@ class DesktopDisplayModeController(
+             if (isExtendedDisplayEnabled && hasExternalDisplay) {
+                 return true
+             }
++            if (!isPeripheralDesktopAutoEntryEnabled()) return false
+             val hasAnyTouchpadDevice = hasAnyTouchpadDevice()
+             val hasAnyPhysicalKeyboardDevice = hasAnyPhysicalKeyboardDevice()
+             ProtoLog.v(
+@@ -423,6 +456,14 @@ class DesktopDisplayModeController(
+             } ?: false
+         }
+ 
++    private fun isPeripheralDesktopAutoEntryEnabled(): Boolean =
++        Settings.Secure.getIntForUser(
++            context.contentResolver,
++            TB132FU_AUTO_DESKTOP_WITH_PERIPHERALS,
++            1,
++            shellController.currentUserId,
++        ) != 0
++
+     private fun isDefaultDisplayDesktopEligible(): Boolean {
+         return desktopState.isDesktopModeSupportedOnDisplay(DEFAULT_DISPLAY)
+     }
 diff --git a/libs/WindowManager/Shell/src/com/android/wm/shell/recents/RecentsTransitionHandler.java b/libs/WindowManager/Shell/src/com/android/wm/shell/recents/RecentsTransitionHandler.java
 index e64e999763ed82afc54846deecb485dead9db4fb..2f098759763378294a0a64801922e80ecef5a6bb 100644
 --- a/libs/WindowManager/Shell/src/com/android/wm/shell/recents/RecentsTransitionHandler.java
@@ -956,6 +1123,66 @@ index e50085d41e3fcfcf58fd919c1640d2049603893e..2b1d53f837301108f3d8d21d6b68eae7
      }
  
      /**
+diff --git a/libs/WindowManager/Shell/tests/unittest/src/com/android/wm/shell/desktopmode/desktopfirst/DesktopDisplayModeControllerTest.kt b/libs/WindowManager/Shell/tests/unittest/src/com/android/wm/shell/desktopmode/desktopfirst/DesktopDisplayModeControllerTest.kt
+index 14920968b4fde198bb97378218bcffe3198ca5f2..2fe5ff8081fd18cec5f17413d63864c70337b1e0 100644
+--- a/libs/WindowManager/Shell/tests/unittest/src/com/android/wm/shell/desktopmode/desktopfirst/DesktopDisplayModeControllerTest.kt
++++ b/libs/WindowManager/Shell/tests/unittest/src/com/android/wm/shell/desktopmode/desktopfirst/DesktopDisplayModeControllerTest.kt
+@@ -31,6 +31,7 @@ import android.platform.test.annotations.UsesFlags
+ import android.platform.test.flag.junit.FlagsParameterization
+ import android.provider.Settings
+ import android.provider.Settings.Global.DEVELOPMENT_FORCE_DESKTOP_MODE_ON_EXTERNAL_DISPLAYS
++import android.provider.Settings.Secure.TB132FU_AUTO_DESKTOP_WITH_PERIPHERALS
+ import android.view.Display
+ import android.view.Display.DEFAULT_DISPLAY
+ import android.view.IWindowManager
+@@ -353,6 +354,47 @@ class DesktopDisplayModeControllerTest(
+         arg.firstValue.assertTaskMoveAllowed(externalTDA.token, allowed = true)
+     }
+ 
++    @Test
++    fun peripheralDesktopSetting_defaultOnAndCanBeTurnedOff() {
++        val resolver = context.contentResolver
++        val userId = context.userId
++        whenever(shellController.currentUserId).thenReturn(userId)
++        val original =
++            Settings.Secure.getStringForUser(resolver, TB132FU_AUTO_DESKTOP_WITH_PERIPHERALS, userId)
++        try {
++            setTouchpadConnected(true)
++            setKeyboardConnected(true)
++            desktopState.overrideDesktopModeSupportPerDisplay[DEFAULT_DISPLAY] = true
++            Settings.Secure.putStringForUser(
++                resolver, TB132FU_AUTO_DESKTOP_WITH_PERIPHERALS, null, userId
++            )
++            assertThat(controller.getTargetWindowingModeForDefaultDisplay())
++                .isEqualTo(WINDOWING_MODE_FREEFORM)
++
++            Settings.Secure.putIntForUser(
++                resolver, TB132FU_AUTO_DESKTOP_WITH_PERIPHERALS, 0, userId
++            )
++            assertThat(controller.getTargetWindowingModeForDefaultDisplay())
++                .isEqualTo(WINDOWING_MODE_FULLSCREEN)
++
++            setExtendedMode(true)
++            connectExternalDisplay()
++            assertThat(controller.getTargetWindowingModeForDefaultDisplay())
++                .isEqualTo(WINDOWING_MODE_FREEFORM)
++
++            disconnectExternalDisplay()
++            Settings.Secure.putIntForUser(
++                resolver, TB132FU_AUTO_DESKTOP_WITH_PERIPHERALS, 1, userId
++            )
++            assertThat(controller.getTargetWindowingModeForDefaultDisplay())
++                .isEqualTo(WINDOWING_MODE_FREEFORM)
++        } finally {
++            Settings.Secure.putStringForUser(
++                resolver, TB132FU_AUTO_DESKTOP_WITH_PERIPHERALS, original, userId
++            )
++        }
++    }
++
+     @Test
+     fun lidClosed_overridesNoPeripherals() {
+         val callbackCaptor =
 diff --git a/libs/WindowManager/Shell/tests/unittest/src/com/android/wm/shell/transition/HomeTransitionObserverTest.java b/libs/WindowManager/Shell/tests/unittest/src/com/android/wm/shell/transition/HomeTransitionObserverTest.java
 index ad07af32944d4615dd7d5b4e0fc61a63d6368651..1da2eb0e851804205a2d88eae4eedb53b64d8851 100644
 --- a/libs/WindowManager/Shell/tests/unittest/src/com/android/wm/shell/transition/HomeTransitionObserverTest.java
@@ -1035,6 +1262,236 @@ index ad07af32944d4615dd7d5b4e0fc61a63d6368651..1da2eb0e851804205a2d88eae4eedb53
      @Test
      public void testHomeActivityWithOpenModeNotifiesHomeIsVisible() throws RemoteException {
          ActivityManager.RunningTaskInfo taskInfo = createTaskInfo(1, ACTIVITY_TYPE_HOME);
+diff --git a/packages/PrintSpooler/src/com/android/printspooler/model/RemotePrintDocument.java b/packages/PrintSpooler/src/com/android/printspooler/model/RemotePrintDocument.java
+index 5019dbf659fd497d6acdf4b158dacc9a63516d78..deda71126d2ff2dbc58b5d092f1fcffd03ced672 100644
+--- a/packages/PrintSpooler/src/com/android/printspooler/model/RemotePrintDocument.java
++++ b/packages/PrintSpooler/src/com/android/printspooler/model/RemotePrintDocument.java
+@@ -17,6 +17,7 @@
+ package com.android.printspooler.model;
+ 
+ import android.content.ContentResolver;
++import android.annotation.Nullable;
+ import android.content.Context;
+ import android.net.Uri;
+ import android.os.AsyncTask;
+@@ -27,6 +28,7 @@ import android.os.ICancellationSignal;
+ import android.os.Looper;
+ import android.os.Message;
+ import android.os.ParcelFileDescriptor;
++import android.os.RemoteCallback;
+ import android.os.RemoteException;
+ import android.os.SystemProperties;
+ import android.print.ILayoutResultCallback;
+@@ -83,6 +85,13 @@ public final class RemotePrintDocument {
+ 
+     private final Looper mLooper;
+     private final IPrintDocumentAdapter mPrintDocumentAdapter;
++    private final @Nullable RemoteCallback mSourceWakeup;
++
++    // Adapter transactions are one-way. A cached provider cannot service
++    // them until it and its renderer can run. No wake is held while idle.
++    private static void requestSource(@Nullable RemoteCallback wakeup) {
++        if (wakeup != null) wakeup.sendResult(null);
++    }
+     private final RemoteAdapterDeathObserver mAdapterDeathObserver;
+ 
+     private final UpdateResultCallbacks mUpdateCallbacks;
+@@ -176,7 +185,8 @@ public final class RemotePrintDocument {
+ 
+     public RemotePrintDocument(Context context, IPrintDocumentAdapter adapter,
+             MutexFileProvider fileProvider, RemoteAdapterDeathObserver deathObserver,
+-            UpdateResultCallbacks callbacks) {
++            UpdateResultCallbacks callbacks, @Nullable RemoteCallback sourceWakeup) {
++        mSourceWakeup = sourceWakeup;
+         mPrintDocumentAdapter = adapter;
+         mLooper = context.getMainLooper();
+         mContext = context;
+@@ -200,6 +210,7 @@ public final class RemotePrintDocument {
+                 throw new IllegalStateException("Cannot start in state:" + stateToString(mState));
+             }
+             try {
++                requestSource(mSourceWakeup);
+                 mPrintDocumentAdapter.start();
+                 mState = STATE_STARTED;
+             } catch (RemoteException re) {
+@@ -238,6 +249,7 @@ public final class RemotePrintDocument {
+             // cancellation and start over.
+             if (mCurrentCommand != null && (mCurrentCommand.isRunning()
+                     || mCurrentCommand.isPending())) {
++                requestSource(mSourceWakeup);
+                 mCurrentCommand.cancel(false);
+             }
+ 
+@@ -260,6 +272,7 @@ public final class RemotePrintDocument {
+             // Cancel the current write as a new one is to be scheduled.
+             if (mCurrentCommand instanceof WriteCommand
+                     && (mCurrentCommand.isPending() || mCurrentCommand.isRunning())) {
++                requestSource(mSourceWakeup);
+                 mCurrentCommand.cancel(false);
+             }
+ 
+@@ -298,6 +311,7 @@ public final class RemotePrintDocument {
+                     + stateToString(mState));
+         }
+         try {
++            requestSource(mSourceWakeup);
+             mPrintDocumentAdapter.finish();
+             mState = STATE_FINISHED;
+         } catch (RemoteException re) {
+@@ -329,6 +343,7 @@ public final class RemotePrintDocument {
+ 
+         mState = STATE_CANCELING;
+ 
++        requestSource(mSourceWakeup);
+         mCurrentCommand.cancel(force);
+     }
+ 
+@@ -431,6 +446,7 @@ public final class RemotePrintDocument {
+         }
+ 
+         try {
++            requestSource(mSourceWakeup);
+             mPrintDocumentAdapter.setObserver(new PrintDocumentAdapterObserver(this));
+         } catch (RemoteException re) {
+             Log.w(LOG_TAG, "Error setting observer to the print adapter.");
+@@ -440,6 +456,7 @@ public final class RemotePrintDocument {
+ 
+     private void disconnectFromRemoteDocument() {
+         try {
++            requestSource(mSourceWakeup);
+             mPrintDocumentAdapter.setObserver(null);
+         } catch (RemoteException re) {
+             Log.w(LOG_TAG, "Error setting observer to the print adapter.");
+@@ -472,6 +489,7 @@ public final class RemotePrintDocument {
+ 
+         if (mCurrentCommand != null) {
+             if (mCurrentCommand.isPending()) {
++                mCurrentCommand.mSourceWakeup = mSourceWakeup;
+                 mCurrentCommand.run();
+ 
+                 mState = STATE_UPDATING;
+@@ -586,6 +604,7 @@ public final class RemotePrintDocument {
+ 
+         protected final int mSequence = sSequenceCounter++;
+         protected final IPrintDocumentAdapter mAdapter;
++        protected @Nullable RemoteCallback mSourceWakeup;
+         protected final RemotePrintDocumentInfo mDocument;
+ 
+         protected final CommandDoneCallback mDoneCallback;
+@@ -767,6 +786,7 @@ public final class RemotePrintDocument {
+                     Log.i(LOG_TAG, "[PERFORMING] layout");
+                 }
+                 mDocument.changed = false;
++                requestSource(mSourceWakeup);
+                 mAdapter.layout(mOldAttributes, mNewAttributes, mRemoteResultCallback,
+                         mMetadata, mSequence);
+             } catch (RemoteException re) {
+@@ -786,6 +806,7 @@ public final class RemotePrintDocument {
+ 
+             if (isCanceling()) {
+                 try {
++                    requestSource(mSourceWakeup);
+                     cancellation.cancel();
+                 } catch (RemoteException re) {
+                     Log.e(LOG_TAG, "Error cancelling", re);
+@@ -1066,6 +1087,7 @@ public final class RemotePrintDocument {
+                         if (DEBUG || debugLogsEnabled()) {
+                             Log.i(LOG_TAG, "[PERFORMING] write");
+                         }
++                        requestSource(mSourceWakeup);
+                         mAdapter.write(mPages, sink, mRemoteResultCallback, mSequence);
+ 
+                         // Close the source. It is now held by the client.
+@@ -1108,6 +1130,7 @@ public final class RemotePrintDocument {
+ 
+             if (isCanceling()) {
+                 try {
++                    requestSource(mSourceWakeup);
+                     cancellation.cancel();
+                 } catch (RemoteException re) {
+                     Log.e(LOG_TAG, "Error cancelling", re);
+diff --git a/packages/PrintSpooler/src/com/android/printspooler/ui/PrintActivity.java b/packages/PrintSpooler/src/com/android/printspooler/ui/PrintActivity.java
+index 66296999c496aa01288624a6c254f5467acb7943..93c83f24749d95fd99c7a60947f3366d3839793f 100644
+--- a/packages/PrintSpooler/src/com/android/printspooler/ui/PrintActivity.java
++++ b/packages/PrintSpooler/src/com/android/printspooler/ui/PrintActivity.java
+@@ -41,6 +41,7 @@ import android.os.Bundle;
+ import android.os.Handler;
+ import android.os.IBinder;
+ import android.os.ParcelFileDescriptor;
++import android.os.RemoteCallback;
+ import android.os.RemoteException;
+ import android.os.UserManager;
+ import android.print.IPrintDocumentAdapter;
+@@ -390,7 +391,8 @@ public class PrintActivity extends Activity implements RemotePrintDocument.Updat
+                 mPrintedDocument.cancel(true);
+                 doFinish();
+             }
+-        }, PrintActivity.this);
++        }, PrintActivity.this, getIntent().getParcelableExtra(
++                PrintManager.EXTRA_PRINT_SOURCE_WAKEUP, RemoteCallback.class));
+         mProgressMessageController = new ProgressMessageController(
+                 PrintActivity.this);
+         mMediaSizeComparator = new MediaSizeComparator(PrintActivity.this);
+diff --git a/packages/PrintSpooler/src/com/android/printspooler/ui/PrintPreviewActivity.kt b/packages/PrintSpooler/src/com/android/printspooler/ui/PrintPreviewActivity.kt
+index 0bb9fc1f3f8510f1c622a78bfa47ad0e7cb7c024..e02574c8abfd233160c40249b0a513c5154315e3 100644
+--- a/packages/PrintSpooler/src/com/android/printspooler/ui/PrintPreviewActivity.kt
++++ b/packages/PrintSpooler/src/com/android/printspooler/ui/PrintPreviewActivity.kt
+@@ -121,6 +121,9 @@ class PrintPreviewActivity : ComponentActivity() {
+             documentAdapter,
+             fileProvider,
+             deathObserver,
++            intent.getParcelableExtra(
++                PrintManager.EXTRA_PRINT_SOURCE_WAKEUP, android.os.RemoteCallback::class.java
++            ),
+         )
+     }
+ 
+diff --git a/packages/PrintSpooler/src/com/android/printspooler/ui/PrintPreviewViewModel.kt b/packages/PrintSpooler/src/com/android/printspooler/ui/PrintPreviewViewModel.kt
+index 6b3e991eec97734852bf914f43340543cedc39ca..e8566a93d81265d78ecc7165ff7d8361402314ed 100644
+--- a/packages/PrintSpooler/src/com/android/printspooler/ui/PrintPreviewViewModel.kt
++++ b/packages/PrintSpooler/src/com/android/printspooler/ui/PrintPreviewViewModel.kt
+@@ -17,6 +17,7 @@
+ package com.android.printspooler.ui
+ 
+ import android.app.Application
++import android.os.RemoteCallback
+ import android.os.RemoteException
+ import android.print.IPrintDocumentAdapter
+ import android.print.PrintAttributes
+@@ -37,13 +38,16 @@ class PrintPreviewViewModel(
+     documentAdapter: IPrintDocumentAdapter,
+     fileProvider: MutexFileProvider,
+     deathObserver: RemotePrintDocument.RemoteAdapterDeathObserver,
++    sourceWakeup: RemoteCallback? = null,
+ ) : ViewModel(), RemotePrintDocument.UpdateResultCallbacks {
+ 
+     private val _uiState = MutableStateFlow(PrintUiState())
+     val uiState: StateFlow<PrintUiState> = _uiState.asStateFlow()
+ 
+     private val printedDocument =
+-        RemotePrintDocument(application, documentAdapter, fileProvider, deathObserver, this)
++        RemotePrintDocument(
++            application, documentAdapter, fileProvider, deathObserver, this, sourceWakeup
++        )
+ 
+     // Ensures printedDocument.start() is only called once even if multiple visible events occur.
+     private var isDocumentStarted = false
+@@ -116,6 +120,7 @@ class PrintPreviewViewModel(
+             documentAdapter: IPrintDocumentAdapter,
+             fileProvider: MutexFileProvider,
+             deathObserver: RemotePrintDocument.RemoteAdapterDeathObserver,
++            sourceWakeup: RemoteCallback? = null,
+         ): ViewModelProvider.Factory =
+             object : ViewModelProvider.Factory {
+                 @Suppress("UNCHECKED_CAST")
+@@ -125,6 +130,7 @@ class PrintPreviewViewModel(
+                         documentAdapter,
+                         fileProvider,
+                         deathObserver,
++                        sourceWakeup,
+                     )
+                         as T
+                 }
 diff --git a/packages/SystemUI/AndroidManifest.xml b/packages/SystemUI/AndroidManifest.xml
 index 48d1e306a48c673d98febb3c8f2632ed7fe5dcb5..9ac0857b4d300a75584c1ed9f2e24ff04a0e0ab9 100644
 --- a/packages/SystemUI/AndroidManifest.xml
@@ -5197,6 +5654,68 @@ index cbd4ad4a8c5c35e8cb5b32dd05079db082df08d0..90f4129c9f8ad269e430c54b4f3503e8
                  vol.setMountFlags(vol.getMountFlags() | VolumeInfo.MOUNT_FLAG_VISIBLE_FOR_WRITE);
              }
  
+diff --git a/services/core/java/com/android/server/am/ActivityManagerService.java b/services/core/java/com/android/server/am/ActivityManagerService.java
+index a80b091eea36efd2533fb81caabb6470ab27ce29..c3c21b062c7d73ef2c5d86e36a37270bbea4652d 100644
+--- a/services/core/java/com/android/server/am/ActivityManagerService.java
++++ b/services/core/java/com/android/server/am/ActivityManagerService.java
+@@ -19820,6 +19820,57 @@ public class ActivityManagerService extends IActivityManager.Stub
+             }
+         }
+ 
++        @Override
++        @Nullable
++        public Runnable getPrintSourceWakeup(int pid, int uid) {
++            final long startSeq;
++            synchronized (mGlobalLock) {
++                final ProcessRecord source;
++                synchronized (mPidsSelfLocked) {
++                    source = mPidsSelfLocked.get(pid);
++                }
++                if (source == null || source.uid != uid || source.getThread() == null
++                        || source.isKilled() || source.getStartSeq() <= 0) {
++                    return null;
++                }
++                startSeq = source.getStartSeq();
++            }
++
++            return () -> {
++                synchronized (mGlobalLock) {
++                    if (!mCachedAppOptimizer.useFreezer()) return;
++                    final ProcessRecord source;
++                    synchronized (mPidsSelfLocked) {
++                        source = mPidsSelfLocked.get(pid);
++                    }
++                    if (source == null || source.uid != uid || source.getStartSeq() != startSeq
++                            || source.isKilled() || source.getThread() == null) {
++                        return;
++                    }
++
++                    // A renderer can remain frozen after the adapter itself has woken.
++                    // Re-evaluate the live service graph on each request. Restrict the
++                    // wakeup to the source application and its bound isolated helpers.
++                    final ArrayList<ProcessRecordInternal> processes = new ArrayList<>();
++                    mOomAdjuster.populateAllReachableProcessesLocked(source, processes);
++                    try {
++                        for (int i = 0; i < processes.size(); i++) {
++                            final ProcessRecord app = (ProcessRecord) processes.get(i);
++                            if (app != source && (!app.isolated || app.getApplicationUid() != uid)) {
++                                continue;
++                            }
++                            if (app.getThread() != null && !app.isKilled()) {
++                                mCachedAppOptimizer.unfreezeTemporarily(app,
++                                        CachedAppOptimizer.UNFREEZE_REASON_BINDER_TXNS);
++                            }
++                        }
++                    } finally {
++                        processes.clear();
++                    }
++                }
++            };
++        }
++
+         /** @see ActivityManagerService#sendIntentSender */
+         @Override
+         public int sendIntentSender(IIntentSender target, IBinder allowlistToken, int code,
 diff --git a/services/core/java/com/android/server/audio/AudioService.java b/services/core/java/com/android/server/audio/AudioService.java
 index f94ff44039c99e13e5203b7f0b4554e44f7dda89..5e55299de23dc4f914df5d31f99c5a373cfecd39 100644
 --- a/services/core/java/com/android/server/audio/AudioService.java
@@ -8236,6 +8755,372 @@ index b1aa894e01c98fcabb41e998c77fe812a0749b0b..f69c887e89ceb58de5bc229f014363e5
                      + ", backlight=" + mBacklight + "]";
          }
      }
+diff --git a/services/core/java/com/android/server/display/color/ColorDisplayService.java b/services/core/java/com/android/server/display/color/ColorDisplayService.java
+index 44d2b7294006e99c86f83928219dd432f1ad8742..e154cc55082086f9552aa7a6d69348d89d188ca1 100644
+--- a/services/core/java/com/android/server/display/color/ColorDisplayService.java
++++ b/services/core/java/com/android/server/display/color/ColorDisplayService.java
+@@ -80,6 +80,7 @@ import android.view.animation.AnimationUtils;
+ import com.android.internal.R;
+ import com.android.internal.annotations.VisibleForTesting;
+ import com.android.internal.annotations.WeaklyReferencedCallback;
++import com.android.internal.display.Tb132fuVibrant;
+ import com.android.internal.util.DumpUtils;
+ import com.android.server.DisplayThread;
+ import com.android.server.LocalServices;
+@@ -185,6 +186,8 @@ public final class ColorDisplayService extends SystemService {
+     @VisibleForTesting
+     final Handler mHandler;
+ 
++    @Nullable private final Tb132fuVibrantController mTb132fuVibrant;
++
+     private final AppSaturationController mAppSaturationController = new AppSaturationController();
+ 
+     private int mCurrentUser = UserHandle.USER_NULL;
+@@ -222,6 +225,8 @@ public final class ColorDisplayService extends SystemService {
+         super(context);
+         mReduceBrightColorsTintController = rbcController;
+         mHandler = new TintHandler(DisplayThread.get().getLooper());
++        mTb132fuVibrant = Tb132fuVibrantController.supported()
++                ? new Tb132fuVibrantController(context, mHandler) : null;
+         mVisibleBackgroundFullUsersEnabled = isVisibleBackgroundFullUsersEnabled();
+         mUserManager = UserManagerService.getInstance();
+     }
+@@ -465,6 +470,10 @@ public final class ColorDisplayService extends SystemService {
+                                 onNightDisplayCustomEndTimeChanged(
+                                         getNightDisplayCustomEndTimeInternal().getLocalTime());
+                                 break;
++                            case Tb132fuVibrant.PICTURE_MODE:
++                            case Tb132fuVibrant.INTENSITY:
++                                if (mTb132fuVibrant != null) mTb132fuVibrant.refresh();
++                                break;
+                             case System.DISPLAY_COLOR_MODE:
+                                 onDisplayColorModeChanged(getColorModeInternal());
+                                 break;
+@@ -543,6 +552,14 @@ public final class ColorDisplayService extends SystemService {
+                 Secure.getUriFor(Secure.ACCESSIBILITY_DISPLAY_DALTONIZER_SATURATION_LEVEL),
+                 false /* notifyForDescendants */, mContentObserver, mCurrentUser);
+ 
++        if (mTb132fuVibrant != null) {
++            cr.registerContentObserver(Secure.getUriFor(Tb132fuVibrant.PICTURE_MODE),
++                    false, mContentObserver, mCurrentUser);
++            cr.registerContentObserver(Secure.getUriFor(Tb132fuVibrant.INTENSITY),
++                    false, mContentObserver, mCurrentUser);
++            mTb132fuVibrant.start(mCurrentUser);
++        }
++
+         // Apply the accessibility settings first, since they override most other settings.
+         setUpColorInversionAccessibility();
+         setUpDaltonizerAccessibility();
+@@ -639,6 +656,7 @@ public final class ColorDisplayService extends SystemService {
+ 
+     private void tearDown() {
+         Slog.d(TAG, "tearDown: currentUser=" + mCurrentUser);
++        if (mTb132fuVibrant != null) mTb132fuVibrant.stop();
+ 
+         if (mContentObserver != null) {
+             getContext().getContentResolver().unregisterContentObserver(mContentObserver);
+@@ -794,6 +812,7 @@ public final class ColorDisplayService extends SystemService {
+     }
+ 
+     private void onAccessibilityActivated() {
++        if (mTb132fuVibrant != null) mTb132fuVibrant.refresh();
+         onDisplayColorModeChanged(getColorModeInternal());
+     }
+ 
+@@ -1364,6 +1383,7 @@ public final class ColorDisplayService extends SystemService {
+ 
+     private void dumpInternal(PrintWriter pw) {
+         pw.println("COLOR DISPLAY MANAGER dumpsys (color_display)");
++        if (mTb132fuVibrant != null) mTb132fuVibrant.dump(pw);
+ 
+         pw.println("Night display:");
+         if (mNightDisplayTintController.isAvailable(getContext())) {
+diff --git a/services/core/java/com/android/server/display/color/DisplayTransformManager.java b/services/core/java/com/android/server/display/color/DisplayTransformManager.java
+index c3b0468c4898a118e838453c9f7f0d1011f2f893..7e0d5142c952c924d3ea0074af8cfbd1527f54a1 100644
+--- a/services/core/java/com/android/server/display/color/DisplayTransformManager.java
++++ b/services/core/java/com/android/server/display/color/DisplayTransformManager.java
+@@ -273,7 +273,8 @@ public class DisplayTransformManager {
+      */
+     public boolean setColorMode(int colorMode, float[] nightDisplayMatrix, float[] rbcMatrix,
+             int compositionColorMode) {
+-        if (colorMode == ColorDisplayManager.COLOR_MODE_NATURAL) {
++        if (colorMode == ColorDisplayManager.COLOR_MODE_NATURAL
++                || isTb132fuGamutOverride(colorMode, compositionColorMode)) {
+             applySaturation(COLOR_SATURATION_NATURAL);
+             setDisplayColor(DISPLAY_COLOR_MANAGED, compositionColorMode);
+         } else if (colorMode == ColorDisplayManager.COLOR_MODE_BOOSTED) {
+@@ -302,6 +303,15 @@ public class DisplayTransformManager {
+         return true;
+     }
+ 
++    // The two TB132FU choices select standard composition spaces. The HIDL
++    // composer has no corresponding vendor render intents 256 and 257.
++    private static boolean isTb132fuGamutOverride(int mode, int space) {
++        final int first = ColorDisplayManager.VENDOR_COLOR_MODE_RANGE_MIN;
++        return ((mode == first && space == Display.COLOR_MODE_SRGB)
++                || (mode == first + 1 && space == Display.COLOR_MODE_DISPLAY_P3))
++                && "TB132FU".equalsIgnoreCase(SystemProperties.get("ro.product.vendor.device"));
++    }
++
+     /**
+      * Returns whether the screen is color managed via SurfaceFlinger's {@link
+      * #SURFACE_FLINGER_TRANSACTION_QUERY_COLOR_MANAGED}.
+diff --git a/services/core/java/com/android/server/display/color/Tb132fuVibrantController.java b/services/core/java/com/android/server/display/color/Tb132fuVibrantController.java
+new file mode 100644
+index 0000000000000000000000000000000000000000..ed6b580d956ea1b17f3dd681baabd3f934d45519
+--- /dev/null
++++ b/services/core/java/com/android/server/display/color/Tb132fuVibrantController.java
+@@ -0,0 +1,250 @@
++/*
++ * Copyright (C) 2026 The Android Open Source Project
++ * SPDX-License-Identifier: Apache-2.0
++ */
++package com.android.server.display.color;
++
++import android.content.ContentResolver;
++import android.content.Context;
++import android.hardware.display.DisplayManager;
++import android.os.FileUtils;
++import android.os.Handler;
++import android.os.IBinder;
++import android.os.SystemProperties;
++import android.os.UserHandle;
++import android.provider.Settings.Secure;
++import android.system.ErrnoException;
++import android.system.Os;
++import android.system.OsConstants;
++import android.util.Slog;
++import android.view.Display;
++import android.view.DisplayAddress;
++import android.view.SurfaceControlHdrLayerInfoListener;
++
++import com.android.internal.display.Tb132fuVibrant;
++import com.android.server.display.DisplayControl;
++
++import java.io.File;
++import java.io.FileDescriptor;
++import java.io.IOException;
++import java.io.PrintWriter;
++import java.nio.charset.StandardCharsets;
++
++/**
++ * Selects a single indexed panel transform. All state except the dump string is
++ * owned by the color service handler. No timers or brightness/suspend holds.
++ */
++final class Tb132fuVibrantController implements DisplayManager.DisplayListener {
++    private static final String TAG = "Tb132fuVibrant";
++    private static final String NODE =
++            "/sys/module/mediatek_drm_v1/parameters/fitted_vibrant";
++
++    private final Context mContext;
++    private final Handler mHandler;
++    private DisplayManager mDisplays;
++    private int mUser = UserHandle.USER_NULL;
++    private Listener mListener;
++    private boolean mHdr;
++    private int mPair = Tb132fuVibrant.DEFAULT;
++    private int mPictureMode = -1;
++    private boolean mAccessibility;
++    private int mSent = -1;
++    private int mAttempts;
++    private final Runnable mRetry = this::apply;
++    private volatile String mStatus = "not started";
++
++    static boolean supported() {
++        return "TB132FU".equalsIgnoreCase(SystemProperties.get("ro.product.vendor.device"));
++    }
++
++    Tb132fuVibrantController(Context context, Handler handler) {
++        mContext = context;
++        mHandler = handler;
++    }
++
++    void start(int user) {
++        if (mUser != UserHandle.USER_NULL) stop();
++        mUser = user;
++        try {
++            mDisplays = mContext.getSystemService(DisplayManager.class);
++            mDisplays.registerDisplayListener(this, mHandler);
++        } catch (RuntimeException e) {
++            mDisplays = null;
++            Slog.e(TAG, "Cannot watch the built-in display", e);
++        }
++        refresh();
++    }
++
++    void stop() {
++        mUser = UserHandle.USER_NULL;
++        unbind();
++        if (mDisplays != null) {
++            try {
++                mDisplays.unregisterDisplayListener(this);
++            } catch (RuntimeException e) {
++                Slog.w(TAG, "Cannot remove display listener", e);
++            }
++            mDisplays = null;
++        }
++        mPictureMode = -1;
++        mPair = Tb132fuVibrant.DEFAULT;
++        mAccessibility = false;
++        send(0);
++    }
++
++    void refresh() {
++        if (mUser == UserHandle.USER_NULL) return;
++        final ContentResolver cr = mContext.getContentResolver();
++        mPictureMode = Secure.getIntForUser(cr, Tb132fuVibrant.PICTURE_MODE,
++                Tb132fuVibrant.VIBRANT, mUser);
++        mPair = Tb132fuVibrant.validated(Secure.getIntForUser(
++                cr, Tb132fuVibrant.INTENSITY, Tb132fuVibrant.DEFAULT, mUser));
++        mAccessibility = enabled(cr, Secure.ACCESSIBILITY_DISPLAY_INVERSION_ENABLED)
++                || enabled(cr, Secure.ACCESSIBILITY_DISPLAY_DALTONIZER_ENABLED)
++                || enabled(cr, Secure.ACCESSIBILITY_COLOR_FILTER_ENABLED);
++        mAttempts = 0;
++        apply();
++    }
++
++    private boolean enabled(ContentResolver cr, String key) {
++        return Secure.getIntForUser(cr, key, 0, mUser) != 0;
++    }
++
++    private final class Listener extends SurfaceControlHdrLayerInfoListener {
++        final IBinder token;
++
++        Listener(IBinder token) {
++            this.token = token;
++        }
++
++        @Override
++        public void onHdrInfoChanged(IBinder display, int layers, int width, int height,
++                int flags, float ratio) {
++            // SurfaceFlinger reports actual visible HDR layers. P3 alone may be ordinary SDR.
++            final boolean hdr = layers > 0;
++            mHandler.post(() -> {
++                if (mListener != this || display != token || mHdr == hdr) return;
++                mHdr = hdr;
++                mAttempts = 0;
++                apply();
++            });
++        }
++    }
++
++    private void unbind() {
++        final Listener old = mListener;
++        mListener = null;
++        mHdr = false;
++        if (old != null) {
++            try {
++                old.unregister(old.token);
++            } catch (RuntimeException e) {
++                Slog.w(TAG, "Cannot remove HDR listener", e);
++            }
++        }
++    }
++
++    private boolean bind() {
++        if (mDisplays == null) return false;
++        try {
++            final Display panel = mDisplays.getDisplay(Display.DEFAULT_DISPLAY);
++            if (panel == null || panel.getType() != Display.TYPE_INTERNAL) return false;
++            final DisplayAddress address = panel.getAddress();
++            if (address == null
++                    || address.getPhysicalDisplayId() == DisplayAddress.INVALID_DISPLAY_ID) {
++                return false;
++            }
++            final IBinder token = DisplayControl.getPhysicalDisplayToken(
++                    address.getPhysicalDisplayId());
++            if (token == null) return false;
++            final Listener listener = new Listener(token);
++            listener.register(token);
++            mListener = listener;
++            return true;
++        } catch (RuntimeException e) {
++            if (mAttempts == 0) Slog.e(TAG, "Cannot watch HDR layers", e);
++            return false;
++        }
++    }
++
++    @Override
++    public void onDisplayRemoved(int id) {
++        if (id == Display.DEFAULT_DISPLAY) {
++            unbind();
++            send(0);
++        }
++    }
++
++    @Override
++    public void onDisplayAdded(int id) {
++        if (id == Display.DEFAULT_DISPLAY && mUser != UserHandle.USER_NULL) {
++            unbind();
++            refresh();
++        }
++    }
++
++    @Override
++    public void onDisplayChanged(int id) {
++        // Brightness, refresh rate and external desktops are not profile changes.
++    }
++
++    private void apply() {
++        mHandler.removeCallbacks(mRetry);
++        if (mUser == UserHandle.USER_NULL || mPictureMode != Tb132fuVibrant.VIBRANT
++                || mAccessibility) {
++            unbind();
++            send(0);
++            return;
++        }
++        if (mListener == null && !bind()) {
++            send(0);
++            retry();
++            return;
++        }
++        send(Tb132fuVibrant.command(mPictureMode, mPair, mHdr, mAccessibility));
++    }
++
++    private void retry() {
++        mHandler.removeCallbacks(mRetry);
++        if (mAttempts < 3) mHandler.postDelayed(mRetry, 250L << mAttempts++);
++    }
++
++    private void send(int mode) {
++        mHandler.removeCallbacks(mRetry);
++        String error = "";
++        if (mode != mSent) {
++            try {
++                final byte[] bytes = Integer.toString(mode).getBytes(StandardCharsets.US_ASCII);
++                final FileDescriptor fd = Os.open(NODE, OsConstants.O_WRONLY
++                        | OsConstants.O_CLOEXEC | OsConstants.O_NOFOLLOW, 0);
++                try {
++                    if (Os.write(fd, bytes, 0, bytes.length) != bytes.length) {
++                        throw new IOException("Short Vibrant control write");
++                    }
++                } finally {
++                    Os.close(fd);
++                }
++                mSent = mode;
++                mAttempts = 0;
++            } catch (IOException | ErrnoException e) {
++                mSent = -1;
++                error = " error=" + e.getClass().getSimpleName();
++                if (mAttempts == 0) Slog.e(TAG, "Panel control unavailable", e);
++                retry();
++            }
++        }
++        mStatus = "user=" + mUser + " picture=" + mPictureMode + " sdr="
++                + Tb132fuVibrant.step(mPair, false) + " hdr=" + Tb132fuVibrant.step(mPair, true)
++                + " listening=" + (mListener != null) + " hdrVisible=" + mHdr
++                + " accessibleOverride=" + mAccessibility + " sent=" + mSent + error;
++    }
++
++    void dump(PrintWriter pw) {
++        pw.println("TB132FU Vibrant: " + mStatus);
++        try {
++            pw.println("  CCORR: " + FileUtils.readTextFile(new File(NODE), 256, "").trim());
++        } catch (IOException e) {
++            pw.println("  CCORR: unavailable");
++        }
++    }
++}
 diff --git a/services/core/java/com/android/server/inputmethod/InputMethodManagerService.java b/services/core/java/com/android/server/inputmethod/InputMethodManagerService.java
 index 9e8adba15e858de4aba06c342728b82b34c43348..ef0a049364b8f85240177bfbd65363fef7b3b367 100644
 --- a/services/core/java/com/android/server/inputmethod/InputMethodManagerService.java
@@ -8786,6 +9671,214 @@ index 0000000000000000000000000000000000000000..f5489560d36ef3f06754dbb5e11be714
 +        }
 +    }
 +}
+diff --git a/services/core/java/com/android/server/vibrator/VibrationSettings.java b/services/core/java/com/android/server/vibrator/VibrationSettings.java
+index 5c7785167f8ebbdbe52bf33fa471c15f3e625ed2..fa695c1159d6023a7de95769e3382a08e0332faa 100644
+--- a/services/core/java/com/android/server/vibrator/VibrationSettings.java
++++ b/services/core/java/com/android/server/vibrator/VibrationSettings.java
+@@ -53,12 +53,14 @@ import android.database.ContentObserver;
+ import android.media.AudioManager;
+ import android.net.Uri;
+ import android.os.BatteryManager;
++import android.os.Build;
+ import android.os.Handler;
+ import android.os.PowerManager;
+ import android.os.PowerManagerInternal;
+ import android.os.PowerSaveState;
+ import android.os.Process;
+ import android.os.RemoteException;
++import android.os.SystemProperties;
+ import android.os.UserHandle;
+ import android.os.VibrationAttributes;
+ import android.os.VibrationEffect;
+@@ -95,6 +97,8 @@ import java.util.Set;
+ @VisibleForTesting(visibility = VisibleForTesting.Visibility.PACKAGE)
+ final class VibrationSettings {
+     private static final String TAG = "VibrationSettings";
++    private static final boolean IS_TB132FU = "TB132FU".equalsIgnoreCase(Build.DEVICE)
++            || "TB132FU".equalsIgnoreCase(SystemProperties.get("ro.product.vendor.device"));
+ 
+     /**
+      * Set of usages allowed for vibrations from background processes.
+@@ -207,6 +211,8 @@ final class VibrationSettings {
+     @GuardedBy("mLock")
+     private boolean mVibrateInputDevices;
+     @GuardedBy("mLock")
++    private int mTouchFeedbackDurationMs;
++    @GuardedBy("mLock")
+     private SparseIntArray mCurrentVibrationIntensities = new SparseIntArray();
+     @GuardedBy("mLock")
+     private boolean mBatterySaverMode;
+@@ -320,6 +326,10 @@ final class VibrationSettings {
+                 Settings.System.getUriFor(Settings.System.KEYBOARD_VIBRATION_ENABLED));
+         registerSettingsObserver(
+                 Settings.System.getUriFor(Settings.System.KEYBOARD_VIBRATION_INTENSITY));
++        if (IS_TB132FU) {
++            registerSettingsObserver(Settings.Secure.getUriFor(
++                    Settings.Secure.TB132FU_TOUCH_FEEDBACK_DURATION_MS));
++        }
+ 
+         if (mVibrationConfig.ignoreVibrationsOnWirelessCharger()) {
+             Intent batteryStatus = mContext.registerReceiver(
+@@ -448,6 +458,16 @@ final class VibrationSettings {
+         return mVibrationConfig.shouldFallbackToOnOffDirectly();
+     }
+ 
++    /** Zero leaves the original effect intact, including when routing to input devices. */
++    int getTouchFeedbackDurationMs() {
++        if (!IS_TB132FU) {
++            return 0;
++        }
++        synchronized (mLock) {
++            return mVibrateInputDevices ? 0 : mTouchFeedbackDurationMs;
++        }
++    }
++
+     /** Return {@code true} if input devices should vibrate instead of this device. */
+     public boolean shouldVibrateInputDevices() {
+         return mVibrateInputDevices;
+@@ -588,6 +608,11 @@ final class VibrationSettings {
+             mVibrateInputDevices =
+                     loadSystemSetting(Settings.System.VIBRATE_INPUT_DEVICES, 0, userHandle) > 0;
+             mVibrateOn = loadSystemSetting(Settings.System.VIBRATE_ON, 1, userHandle) > 0;
++            if (IS_TB132FU) {
++                int duration = Settings.Secure.getIntForUser(mContext.getContentResolver(),
++                        Settings.Secure.TB132FU_TOUCH_FEEDBACK_DURATION_MS, 0, userHandle);
++                mTouchFeedbackDurationMs = duration >= 15 && duration <= 60 ? duration : 0;
++            }
+ 
+             boolean isKeyboardVibrationOn =
+                     loadSystemSetting(Settings.System.KEYBOARD_VIBRATION_ENABLED, 1, userHandle)
+@@ -719,6 +744,9 @@ final class VibrationSettings {
+             pw.increaseIndent();
+             pw.println("vibrateOn = " + mVibrateOn);
+             pw.println("vibrateInputDevices = " + mVibrateInputDevices);
++            if (IS_TB132FU) {
++                pw.println("touchFeedbackDurationMs = " + mTouchFeedbackDurationMs);
++            }
+             pw.println("batterySaverMode = " + mBatterySaverMode);
+             pw.println("ringerMode = " + ringerModeToString(mRingerMode));
+             pw.println("onWirelessCharger = " + mOnWirelessCharger);
+diff --git a/services/core/java/com/android/server/vibrator/VibratorManagerService.java b/services/core/java/com/android/server/vibrator/VibratorManagerService.java
+index 1f594771dc21712d137a86d894fb61344b44bda2..9b147d7a1c67c2985e5bd2434770529503395812 100644
+--- a/services/core/java/com/android/server/vibrator/VibratorManagerService.java
++++ b/services/core/java/com/android/server/vibrator/VibratorManagerService.java
+@@ -606,9 +606,38 @@ public class VibratorManagerService extends IVibratorManagerService.Stub {
+             logAndRecordPerformHapticFeedbackAttempt(uid, deviceId, opPkg, reason, ignoreStatus);
+             return null;
+         }
++        VibrationEffect effect = hapticVibrationProvider.getVibration(constant, usage);
++        VibrationAttributes attrs = hapticVibrationProvider.getVibrationAttributes(
++                constant, usage, flags, privFlags);
++        if (deviceId == Context.DEVICE_ID_DEFAULT && effect != null) {
++            effect = applyTouchFeedbackDuration(effect, attrs.getUsage(),
++                    mVibrationSettings.getTouchFeedbackDurationMs());
++        }
+         return performHapticFeedbackWithEffect(uid, deviceId, opPkg, constant, reason, token,
+-                hapticVibrationProvider.getVibration(constant, usage),
+-                hapticVibrationProvider.getVibrationAttributes(constant, usage, flags, privFlags));
++                effect, attrs);
++    }
++
++    // Only framework feedback goes through this path. An app's own vibrate() waveform,
++    // including a keyboard's explicit keypress duration, retains its original timing.
++    @VisibleForTesting
++    static VibrationEffect applyTouchFeedbackDuration(VibrationEffect effect,
++            @VibrationAttributes.Usage int usage, int durationMs) {
++        if (durationMs == 0 || (usage != VibrationAttributes.USAGE_TOUCH
++                && usage != VibrationAttributes.USAGE_IME_FEEDBACK)
++                || !(effect instanceof VibrationEffect.Composed composed)
++                || composed.getRepeatIndex() >= 0) {
++            return effect;
++        }
++        PrebakedSegment preset = extractPrebakedSegment(composed);
++        if (preset == null || preset.getStartTimeMillis() >= 0) {
++            return effect;
++        }
++        return switch (preset.getEffectId()) {
++            case VibrationEffect.EFFECT_CLICK, VibrationEffect.EFFECT_TICK,
++                    VibrationEffect.EFFECT_TEXTURE_TICK ->
++                    VibrationEffect.createOneShot(durationMs, VibrationEffect.DEFAULT_AMPLITUDE);
++            default -> effect;
++        };
+     }
+ 
+     /**
+diff --git a/services/core/java/com/android/server/wm/AbsAppSnapshotController.java b/services/core/java/com/android/server/wm/AbsAppSnapshotController.java
+index d5ac384d60592f586c446d42c6441390a2b49e22..9d30a4f5c0592d82af25a1bc079716644169af83 100644
+--- a/services/core/java/com/android/server/wm/AbsAppSnapshotController.java
++++ b/services/core/java/com/android/server/wm/AbsAppSnapshotController.java
+@@ -37,10 +37,12 @@ import android.graphics.Rect;
+ import android.graphics.RenderNode;
+ import android.hardware.HardwareBuffer;
+ import android.os.SystemClock;
++import android.os.SystemProperties;
+ import android.os.Trace;
+ import android.util.ArraySet;
+ import android.util.Pair;
+ import android.util.Slog;
++import android.view.Display;
+ import android.view.InsetsState;
+ import android.view.SurfaceControl;
+ import android.view.ThreadedRenderer;
+@@ -66,6 +68,9 @@ import java.util.function.Supplier;
+  */
+ abstract class AbsAppSnapshotController<TYPE extends WindowContainer<?>,
+         CACHE extends SnapshotCache<TYPE>> {
++    private static final boolean TB132FU =
++            "TB132FU".equals(SystemProperties.get("ro.product.vendor.device"));
++
+     static final String TAG = TAG_WITH_CLASS_NAME ? "SnapshotController" : TAG_WM;
+     /**
+      * Return value for {@link #getSnapshotMode}: We are allowed to take a real screenshot to be
+@@ -298,13 +303,20 @@ abstract class AbsAppSnapshotController<TYPE extends WindowContainer<?>,
+                 getExcludeSurfacesForSnapshot(source, builder, includeDecors);
+         final SurfaceControl[] excludeLayers =
+                 excludeSurfaces.toArray(new SurfaceControl[excludeSurfaces.size()]);
++        // TaskSnapshot retains only the buffer and color space. During PiP entry the
++        // extra HDR gainmap pass for a file screenshot can stall the display GPU
++        // queue twice. Use the same local display colors as the transition surface.
++        final ScreenCaptureInternal.LayerCaptureArgs captureArgs =
++                new ScreenCaptureInternal.LayerCaptureArgs.Builder(source.getSurfaceControl())
++                        .setSourceCrop(crop)
++                        .setFrameScale(scaleFraction)
++                        .setPixelFormat(builder.getPixelFormat())
++                        .setExcludeLayers(excludeLayers)
++                        .setPreserveDisplayColors(TB132FU
++                                && isInternalPipTask(source, includeDecors))
++                        .build();
+         final ScreenCaptureInternal.ScreenshotHardwareBuffer screenshotBuffer =
+-                ScreenCaptureInternal.captureLayersExcluding(
+-                        source.getSurfaceControl(),
+-                        crop,
+-                        scaleFraction,
+-                        builder.getPixelFormat(),
+-                        excludeLayers);
++                ScreenCaptureInternal.captureLayers(captureArgs);
+         final HardwareBuffer buffer = screenshotBuffer == null ? null
+                 : screenshotBuffer.getHardwareBuffer();
+         if (isInvalidHardwareBuffer(buffer)) {
+@@ -313,6 +325,21 @@ abstract class AbsAppSnapshotController<TYPE extends WindowContainer<?>,
+         return screenshotBuffer;
+     }
+ 
++    @VisibleForTesting
++    static boolean isInternalPipTask(WindowContainer<?> source, boolean includeDecors) {
++        if (includeDecors || !(source instanceof Task task)) {
++            return false;
++        }
++        final DisplayContent display = task.getDisplayContent();
++        if (display == null || !display.isDefaultDisplay
++                || display.getDisplayInfo().type != Display.TYPE_INTERNAL) {
++            return false;
++        }
++        // The first thumbnail can precede WINDOWING_MODE_PINNED.
++        final ActivityRecord top = task.getTopMostActivity();
++        return top != null && top.supportsPictureInPicture();
++    }
++
+     @VisibleForTesting
+     ArraySet<SurfaceControl> getExcludeSurfacesForSnapshot(@NonNull TYPE source,
+             TaskSnapshot.Builder builder, boolean includeDecors) {
 diff --git a/services/core/java/com/android/server/wm/DisplayContent.java b/services/core/java/com/android/server/wm/DisplayContent.java
 index 3971bc4fd11737d98bd66f6fa62de31650cc5394..fbb921bf1f995042b31b7e54a3269ecc9c30d9a3 100644
 --- a/services/core/java/com/android/server/wm/DisplayContent.java
@@ -8838,6 +9931,99 @@ index 70c52b01f13aa95fa1212a62028beddf5a871d01..026852967edcd66c164e19d3dac1517e
  
      // maximum number of binder threads used for system_server
      // will be higher than the system default
+diff --git a/services/print/java/com/android/server/print/PrintManagerService.java b/services/print/java/com/android/server/print/PrintManagerService.java
+index 0adf5bb38b2110b64809bf7acd637d0b4468e53b..427dbd4344488d84de8fed85625ae6d7b26325c1 100644
+--- a/services/print/java/com/android/server/print/PrintManagerService.java
++++ b/services/print/java/com/android/server/print/PrintManagerService.java
+@@ -25,6 +25,7 @@ import static android.os.Process.SHELL_UID;
+ import android.annotation.NonNull;
+ import android.annotation.UserIdInt;
+ import android.app.ActivityManager;
++import android.app.ActivityManagerInternal;
+ import android.app.admin.DevicePolicyManagerInternal;
+ import android.content.ComponentName;
+ import android.content.ContentProvider;
+@@ -190,10 +191,17 @@ public final class PrintManagerService extends SystemService {
+                 resolvedPackageName = resolveCallingPackageNameEnforcingSecurity(packageName);
+                 userState = getOrCreateUserStateLocked(resolvedUserId, false);
+             }
++            // Capture the original Binder caller before entering the system identity.
++            final int sourceUid = Binder.getCallingUid();
++            final int sourcePid = Binder.getCallingPid();
+             final long identity = Binder.clearCallingIdentity();
+             try {
++                final Runnable wakeup = UserHandle.isApp(sourceUid)
++                        && sourceUid == UserHandle.getUid(resolvedUserId, resolvedAppId)
++                        ? LocalServices.getService(ActivityManagerInternal.class)
++                                .getPrintSourceWakeup(sourcePid, sourceUid) : null;
+                 return userState.print(printJobName, adapter, attributes,
+-                        resolvedPackageName, resolvedAppId);
++                        resolvedPackageName, resolvedAppId, wakeup);
+             } finally {
+                 Binder.restoreCallingIdentity(identity);
+             }
+diff --git a/services/print/java/com/android/server/print/UserState.java b/services/print/java/com/android/server/print/UserState.java
+index 71a33aa66241ef9a01155547ec3a3f0068fea34a..edcdc08f233d0dcce301784794e4af6f79a0856f 100644
+--- a/services/print/java/com/android/server/print/UserState.java
++++ b/services/print/java/com/android/server/print/UserState.java
+@@ -37,6 +37,7 @@ import android.content.ComponentName;
+ import android.content.Context;
+ import android.content.Intent;
+ import android.content.IntentSender;
++import android.content.pm.PackageManager;
+ import android.content.pm.ParceledListSlice;
+ import android.content.pm.ResolveInfo;
+ import android.graphics.drawable.Icon;
+@@ -48,6 +49,7 @@ import android.os.IBinder;
+ import android.os.IBinder.DeathRecipient;
+ import android.os.IInterface;
+ import android.os.Looper;
++import android.os.RemoteCallback;
+ import android.os.RemoteCallbackList;
+ import android.os.RemoteException;
+ import android.os.SystemClock;
+@@ -299,9 +301,16 @@ final class UserState implements PrintSpoolerCallbacks, PrintServiceCallbacks,
+         return !mActivePrintJobs.isEmpty();
+     }
+ 
++    @VisibleForTesting
++    Bundle print(@NonNull String printJobName, @NonNull IPrintDocumentAdapter adapter,
++            @Nullable PrintAttributes attributes, @NonNull String packageName, int appId) {
++        return print(printJobName, adapter, attributes, packageName, appId, null);
++    }
++
+     @SuppressWarnings("deprecation")
+     public Bundle print(@NonNull String printJobName, @NonNull IPrintDocumentAdapter adapter,
+-            @Nullable PrintAttributes attributes, @NonNull String packageName, int appId) {
++            @Nullable PrintAttributes attributes, @NonNull String packageName, int appId,
++            @Nullable Runnable wakeup) {
+         // Create print job place holder.
+         final PrintJobInfo printJob = new PrintJobInfo();
+         printJob.setId(new PrintJobId());
+@@ -324,6 +333,23 @@ final class UserState implements PrintSpoolerCallbacks, PrintServiceCallbacks,
+             Intent intent = new Intent(PrintManager.ACTION_PRINT_DIALOG);
+             intent.setData(Uri.fromParts("printjob", printJob.getId().flattenToString(), null));
+             intent.putExtra(PrintManager.EXTRA_PRINT_DOCUMENT_ADAPTER, adapter.asBinder());
++            if (wakeup != null) {
++                try {
++                    final int spoolerUid = mContext.getPackageManager().getPackageUidAsUser(
++                            PrintManager.PRINT_SPOOLER_PACKAGE_NAME, mUserId);
++                    // Only the spooler receiving this immutable dialog intent can
++                    // request work. No PID, UID or timeout comes from the callback.
++                    final IBinder creator = adapter.asBinder();
++                    intent.putExtra(PrintManager.EXTRA_PRINT_SOURCE_WAKEUP,
++                            new RemoteCallback(ignored -> {
++                                if (Binder.getCallingUid() == spoolerUid && creator.isBinderAlive()) {
++                                    Binder.withCleanCallingIdentity(wakeup::run);
++                                }
++                            }));
++                } catch (PackageManager.NameNotFoundException e) {
++                    Log.w(LOG_TAG, "Print spooler unavailable for document wakeup", e);
++                }
++            }
+             intent.putExtra(PrintManager.EXTRA_PRINT_JOB, printJob);
+             intent.putExtra(Intent.EXTRA_PACKAGE_NAME, packageName);
+ 
 diff --git a/services/tests/InputMethodSystemServerTests/Android.bp b/services/tests/InputMethodSystemServerTests/Android.bp
 index 478ca8c8445965a247ca06a471819d6dc832199a..cbc6e39469f0e92add163244ed9ba026bf07f0bb 100644
 --- a/services/tests/InputMethodSystemServerTests/Android.bp
@@ -8982,6 +10168,68 @@ index 7419cf20fd76829d42b9886129e1839a942a2da5..ef97af22f081c9641e5bd66f3eca0b25
      @Test
      public void testGetSystemPreferredDisplayMode() throws Exception {
          SurfaceControl.DisplayMode displayMode1 = createFakeDisplayMode(0, 1920, 1080, 60f);
+diff --git a/services/tests/displayservicetests/src/com/android/server/display/color/Tb132fuVibrantTest.java b/services/tests/displayservicetests/src/com/android/server/display/color/Tb132fuVibrantTest.java
+new file mode 100644
+index 0000000000000000000000000000000000000000..b918490e83bec7ed88a751aef3bf3fefad9adc8f
+--- /dev/null
++++ b/services/tests/displayservicetests/src/com/android/server/display/color/Tb132fuVibrantTest.java
+@@ -0,0 +1,56 @@
++/*
++ * Copyright (C) 2026 The Android Open Source Project
++ * SPDX-License-Identifier: Apache-2.0
++ */
++package com.android.server.display.color;
++
++import static com.android.internal.display.Tb132fuVibrant.DEFAULT;
++import static com.android.internal.display.Tb132fuVibrant.VIBRANT;
++import static com.android.internal.display.Tb132fuVibrant.command;
++import static com.android.internal.display.Tb132fuVibrant.step;
++import static com.android.internal.display.Tb132fuVibrant.validated;
++import static com.android.internal.display.Tb132fuVibrant.withStep;
++import static org.junit.Assert.assertEquals;
++
++import org.junit.Test;
++
++public class Tb132fuVibrantTest {
++    @Test
++    public void independentLevelsAndBypass() {
++        for (int sdr = -5; sdr <= 5; ++sdr) {
++            for (int hdr = -5; hdr <= 5; ++hdr) {
++                int pair = withStep(withStep(DEFAULT, false, sdr), true, hdr);
++                assertEquals(pair, withStep(withStep(DEFAULT, true, hdr), false, sdr));
++                assertEquals(sdr, step(pair, false));
++                assertEquals(hdr, step(pair, true));
++                assertEquals(6 + sdr, command(VIBRANT, pair, false, false));
++                assertEquals(17 + hdr, command(VIBRANT, pair, true, false));
++                for (boolean active : new boolean[] {false, true}) {
++                    assertEquals(0, command(0, pair, active, false));
++                    assertEquals(0, command(2, pair, active, false));
++                    assertEquals(0, command(VIBRANT, pair, active, true));
++                    assertEquals(0, command(-1, pair, active, false));
++                }
++            }
++        }
++    }
++
++    @Test
++    public void resetAndMalformedValues() {
++        assertEquals(0, step(DEFAULT, false));
++        assertEquals(0, step(DEFAULT, true));
++        for (int invalid : new int[] {-1, 121, Integer.MIN_VALUE, Integer.MAX_VALUE}) {
++            assertEquals(DEFAULT, validated(invalid));
++        }
++    }
++
++    @Test(expected = IllegalArgumentException.class)
++    public void rejectsUnderflow() {
++        withStep(DEFAULT, true, -6);
++    }
++
++    @Test(expected = IllegalArgumentException.class)
++    public void rejectsOverflow() {
++        withStep(DEFAULT, false, 6);
++    }
++}
 diff --git a/services/tests/powerservicetests/src/com/android/server/power/PowerManagerServiceTest.java b/services/tests/powerservicetests/src/com/android/server/power/PowerManagerServiceTest.java
 index 7d7a5f749c7ac670d1980dd752da6355161f1695..93350d26000c9ec204a51bab8e7ec4fbafd4ec04 100644
 --- a/services/tests/powerservicetests/src/com/android/server/power/PowerManagerServiceTest.java
@@ -9138,6 +10386,126 @@ index 0000000000000000000000000000000000000000..389567fc2c28ff478cc2404a905d18c2
 +        return ZonedDateTime.of(2026, 8, 17, hour, minute, 0, 0, ZoneId.of("UTC"));
 +    }
 +}
+diff --git a/services/tests/vibrator/src/com/android/server/vibrator/Tb132fuTouchFeedbackTest.java b/services/tests/vibrator/src/com/android/server/vibrator/Tb132fuTouchFeedbackTest.java
+new file mode 100644
+index 0000000000000000000000000000000000000000..67764e1f2bea80a49a2f377770eca5d75af4b900
+--- /dev/null
++++ b/services/tests/vibrator/src/com/android/server/vibrator/Tb132fuTouchFeedbackTest.java
+@@ -0,0 +1,69 @@
++/*
++ * Copyright (C) 2026 The Android Open Source Project
++ * SPDX-License-Identifier: Apache-2.0
++ */
++package com.android.server.vibrator;
++
++import static com.android.server.vibrator.VibratorManagerService.applyTouchFeedbackDuration;
++
++import static org.junit.Assert.assertEquals;
++import static org.junit.Assert.assertSame;
++
++import android.os.VibrationAttributes;
++import android.os.VibrationEffect;
++import android.os.vibrator.PrebakedSegment;
++
++import org.junit.Test;
++
++import java.util.List;
++
++public final class Tb132fuTouchFeedbackTest {
++    @Test
++    public void simpleTaps_applySelectedLengthOnlyForTouchAndIme() {
++        for (int preset : new int[]{VibrationEffect.EFFECT_CLICK, VibrationEffect.EFFECT_TICK,
++                VibrationEffect.EFFECT_TEXTURE_TICK}) {
++            VibrationEffect effect = VibrationEffect.createPredefined(preset);
++            for (int usage : new int[]{VibrationAttributes.USAGE_TOUCH,
++                    VibrationAttributes.USAGE_IME_FEEDBACK}) {
++                assertSame(effect, applyTouchFeedbackDuration(effect, usage, 0));
++                for (int ms = 15; ms <= 60; ms++) {
++                    assertEquals(VibrationEffect.createOneShot(ms, VibrationEffect.DEFAULT_AMPLITUDE),
++                            applyTouchFeedbackDuration(effect, usage, ms));
++                }
++            }
++        }
++    }
++
++    @Test
++    public void otherUsages_preserveOriginalEffects() {
++        VibrationEffect effect = VibrationEffect.createPredefined(VibrationEffect.EFFECT_CLICK);
++        for (int usage : new int[]{VibrationAttributes.USAGE_UNKNOWN,
++                VibrationAttributes.USAGE_HARDWARE_FEEDBACK, VibrationAttributes.USAGE_MEDIA,
++                VibrationAttributes.USAGE_PHYSICAL_EMULATION, VibrationAttributes.USAGE_ALARM,
++                VibrationAttributes.USAGE_NOTIFICATION, VibrationAttributes.USAGE_RINGTONE,
++                VibrationAttributes.USAGE_ACCESSIBILITY, VibrationAttributes.USAGE_GESTURE_INPUT,
++                VibrationAttributes.USAGE_COMMUNICATION_REQUEST}) {
++            assertSame(effect, applyTouchFeedbackDuration(effect, usage, 36));
++        }
++    }
++
++    @Test
++    public void customTimingAndDistinctCues_areUnchanged() {
++        PrebakedSegment click = new PrebakedSegment(VibrationEffect.EFFECT_CLICK, true,
++                PrebakedSegment.DEFAULT_STRENGTH);
++        List<VibrationEffect> effects = List.of(
++                VibrationEffect.createOneShot(37, VibrationEffect.DEFAULT_AMPLITUDE),
++                VibrationEffect.createWaveform(new long[]{0, 20, 10, 20}, -1),
++                VibrationEffect.createPredefined(VibrationEffect.EFFECT_DOUBLE_CLICK),
++                VibrationEffect.createPredefined(VibrationEffect.EFFECT_HEAVY_CLICK),
++                new VibrationEffect.Composed(List.of(click, click), -1),
++                new VibrationEffect.Composed(List.of(click), 0),
++                new VibrationEffect.Composed(List.of(click.applyStartTime(8)), -1));
++        for (VibrationEffect effect : effects) {
++            assertSame(effect, applyTouchFeedbackDuration(
++                    effect, VibrationAttributes.USAGE_TOUCH, 36));
++            assertSame(effect, applyTouchFeedbackDuration(
++                    effect, VibrationAttributes.USAGE_IME_FEEDBACK, 36));
++        }
++    }
++}
+diff --git a/services/tests/wmtests/src/com/android/server/wm/TaskSnapshotControllerTest.java b/services/tests/wmtests/src/com/android/server/wm/TaskSnapshotControllerTest.java
+index 1dfefe7ce350c78048ea7558377fcf1f19120eb1..e14812d3e82d3d6053399d991218d30983afd7c5 100644
+--- a/services/tests/wmtests/src/com/android/server/wm/TaskSnapshotControllerTest.java
++++ b/services/tests/wmtests/src/com/android/server/wm/TaskSnapshotControllerTest.java
+@@ -51,6 +51,8 @@ import android.graphics.Rect;
+ import android.hardware.HardwareBuffer;
+ import android.platform.test.annotations.Presubmit;
+ import android.util.ArraySet;
++import android.view.Display;
++import android.view.DisplayInfo;
+ import android.view.SurfaceControl;
+ import android.window.TaskSnapshot;
+ import android.window.TaskSnapshotManager;
+@@ -72,6 +74,31 @@ import org.mockito.Mockito;
+ @RunWith(WindowTestRunner.class)
+ public class TaskSnapshotControllerTest extends WindowTestsBase {
+ 
++    @Test
++    public void testInternalPipTaskSnapshotScope() {
++        final Task task = Mockito.mock(Task.class);
++        final ActivityRecord top = Mockito.mock(ActivityRecord.class);
++        final DisplayContent display = Mockito.mock(DisplayContent.class);
++        final DisplayInfo info = new DisplayInfo();
++        info.type = Display.TYPE_INTERNAL;
++        display.isDefaultDisplay = true;
++        doReturn(info).when(display).getDisplayInfo();
++        assertFalse(AbsAppSnapshotController.isInternalPipTask(task, false));
++        doReturn(display).when(task).getDisplayContent();
++        assertFalse(AbsAppSnapshotController.isInternalPipTask(task, false));
++        doReturn(top).when(task).getTopMostActivity();
++        assertFalse(AbsAppSnapshotController.isInternalPipTask(task, false));
++        doReturn(true).when(top).supportsPictureInPicture();
++        assertTrue(AbsAppSnapshotController.isInternalPipTask(task, false));
++        assertFalse(AbsAppSnapshotController.isInternalPipTask(top, false));
++        assertFalse(AbsAppSnapshotController.isInternalPipTask(task, true));
++        display.isDefaultDisplay = false;
++        assertFalse(AbsAppSnapshotController.isInternalPipTask(task, false));
++        display.isDefaultDisplay = true;
++        info.type = Display.TYPE_EXTERNAL;
++        assertFalse(AbsAppSnapshotController.isInternalPipTask(task, false));
++    }
++
+     @Test
+     public void testGetSnapshotMode() {
+         final WindowState disabledWindow = newWindowBuilder("disabledWindow",
 diff --git a/services/usb/java/com/android/server/usb/UsbDeviceManager.java b/services/usb/java/com/android/server/usb/UsbDeviceManager.java
 index 9d4db7eb6f6c798ebf6f7ed9ec98c4f0ae0c8ad2..7b6839dddb281d158db497a35528bfc99cc90959 100644
 --- a/services/usb/java/com/android/server/usb/UsbDeviceManager.java

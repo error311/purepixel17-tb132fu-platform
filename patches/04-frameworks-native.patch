@@ -1,3 +1,66 @@
+diff --git a/cmds/dumpstate/dumpstate.cpp b/cmds/dumpstate/dumpstate.cpp
+index 38fa122666d02952e385622586e0839625ddcedc..93f57dbb39645ab58345123acc837414580717d1 100644
+--- a/cmds/dumpstate/dumpstate.cpp
++++ b/cmds/dumpstate/dumpstate.cpp
+@@ -2378,6 +2378,45 @@ static void DumpPidFooter(int fd, pid_t pid) {
+     dprintf(fd, "----- end %d -----\n", pid);
+ }
+ 
++// On the Lenovo TB132FU the vendor Codec2 process exits with SIGSYS
++// during a debuggerd native backtrace request, including during playback.
++// Collect its thread wait channels without signaling it. The normal HAL
++// component-store dump remains available in the full report.
++static bool NeedsPassiveCodecTrace(const std::string& exe) {
++    return exe == "/vendor/bin/hw/android.hardware.media.c2@1.2-mediatek" &&
++           android::base::GetProperty("ro.product.vendor.device", "") == "TB132FU" &&
++           android::base::GetProperty("ro.board.platform", "") == "mt6893";
++}
++
++static void DumpCodecWaitChannels(int fd, pid_t pid, const timespec& ts) {
++    const std::string path = android::base::StringPrintf("/proc/%d/task", pid);
++    std::unique_ptr<DIR, decltype(&closedir)> tasks(opendir(path.c_str()), closedir);
++
++    dprintf(fd, "\n----- Waiting Channels: pid %d at %s -----\n", pid, GetTimestamp(ts).c_str());
++    dprintf(fd, "Cmd line: %s\n", GetCmdline(pid).c_str());
++    dprintf(fd, "TB132FU vendor Codec2: passive trace, no debuggerd backtrace requested.\n");
++    if (!tasks) {
++        dprintf(fd, "Thread list unavailable for pid %d\n", pid);
++    } else {
++        while (dirent* thread = readdir(tasks.get())) {
++            if (ds.IsUserConsentDenied()) break;
++            const int tid = atoi(thread->d_name);
++            if (tid <= 0) continue;
++
++            const std::string entry = android::base::StringPrintf("%d/wchan", tid);
++            android::base::unique_fd channel(TEMP_FAILURE_RETRY(
++                    openat(dirfd(tasks.get()), entry.c_str(), O_RDONLY | O_CLOEXEC | O_NOFOLLOW)));
++            std::string text;
++            if (channel < 0 || !android::base::ReadFdToString(channel, &text)) {
++                dprintf(fd, "sysTid=%-10dunavailable\n", tid);
++                continue;
++            }
++            dprintf(fd, "sysTid=%-10d%s\n", tid, text.c_str());
++        }
++    }
++    DumpPidFooter(fd, pid);
++}
++
+ static bool DumpBacktrace(int fd, pid_t pid, bool is_java_process) {
+     int ret = dump_backtrace_to_file_timeout(
+         pid, is_java_process ? kDebuggerdJavaBacktrace : kDebuggerdNativeBacktrace, 3, fd);
+@@ -2474,6 +2513,12 @@ Dumpstate::RunStatus Dumpstate::DumpTraces(const char** path) {
+             continue;
+         }
+ 
++        if (!is_java_process && NeedsPassiveCodecTrace(exe)) {
++            DumpCodecWaitChannels(fd, pid, start_timespec);
++            RETURN_IF_USER_DENIED_CONSENT();
++            continue;
++        }
++
+         const uint64_t start = Nanotime();
+         if (!DumpBacktrace(fd, pid, is_java_process)) {
+             if (IsCached(pid)) {
 diff --git a/libs/cputimeinstate/Android.bp b/libs/cputimeinstate/Android.bp
 index 79cc15f571f9c980cc905c986eec4d21a23a8733..5df3b3186eac9b7f7db38fb1729bbbd6aed31c24 100644
 --- a/libs/cputimeinstate/Android.bp
@@ -63,6 +126,253 @@ index b9dfd353a49a9fac6c62889d07e442cc8430d096..10afae9fddec6d75f6d41eca5d0aefbe
  }
  
  static std::optional<uint32_t> getPolicyFreqIdx(uint32_t policy) {
+diff --git a/libs/renderengine/include/renderengine/LayerSettings.h b/libs/renderengine/include/renderengine/LayerSettings.h
+index 1fedaac7c0b23e34422486545a7d74eec79db812..c1a5622d716fdd276528637077aa6d9b36aab7fa 100644
+--- a/libs/renderengine/include/renderengine/LayerSettings.h
++++ b/libs/renderengine/include/renderengine/LayerSettings.h
+@@ -82,6 +82,10 @@ struct Buffer {
+     bool isOpaque = false;
+ 
+     float maxLuminanceNits = 0.0;
++
++    // Nonzero only for a video submission that stays immutable while held.
++    // This identifies content, independently of transforms on the layer.
++    uint64_t videoFrameId = 0;
+ };
+ 
+ // Metadata describing the layer geometry.
+@@ -209,6 +213,7 @@ struct LayerSettings {
+ // compositionengine/impl/ClientCompositionRequestCache.cpp
+ static inline bool operator==(const Buffer& lhs, const Buffer& rhs) {
+     return lhs.buffer == rhs.buffer && lhs.fence == rhs.fence &&
++            lhs.videoFrameId == rhs.videoFrameId &&
+             lhs.useTextureFiltering == rhs.useTextureFiltering &&
+             lhs.textureTransform == rhs.textureTransform &&
+             lhs.usePremultipliedAlpha == rhs.usePremultipliedAlpha &&
+diff --git a/libs/renderengine/include/renderengine/impl/Tb132fuVideo.h b/libs/renderengine/include/renderengine/impl/Tb132fuVideo.h
+new file mode 100644
+index 0000000000000000000000000000000000000000..47d521753116fefdce375c5ce2457a9a1bcc1758
+--- /dev/null
++++ b/libs/renderengine/include/renderengine/impl/Tb132fuVideo.h
+@@ -0,0 +1,43 @@
++/*
++ * Copyright 2026 The Android Open Source Project
++ *
++ * Licensed under the Apache License, Version 2.0 (the "License");
++ * you may not use this file except in compliance with the License.
++ * You may obtain a copy of the License at
++ *
++ *      http://www.apache.org/licenses/LICENSE-2.0
++ *
++ * Unless required by applicable law or agreed to in writing, software
++ * distributed under the License is distributed on an "AS IS" BASIS,
++ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
++ * See the License for the specific language governing permissions and
++ * limitations under the License.
++ */
++
++#pragma once
++
++#include <android-base/properties.h>
++#include <ui/GraphicBuffer.h>
++
++namespace android::renderengine::impl {
++
++// Importing these MediaTek decoder formats on TB132FU submits
++// a blit. The GraphicBuffer reference only pins the allocation. An
++// asynchronous import can race the decoder reusing the same storage.
++inline bool isTb132fuMdpInput(const GraphicBuffer& buffer) {
++    constexpr PixelFormat kDecoder8Bit = 0x10f;
++    constexpr PixelFormat kDecoderTiled = 0x7f000001;
++    constexpr PixelFormat kDecoder10Bit = 0x7f000007;
++    const PixelFormat format = buffer.getPixelFormat();
++    if (format != kDecoder8Bit && format != kDecoderTiled && format != kDecoder10Bit) return false;
++
++    constexpr uint64_t required = GRALLOC_USAGE_HW_TEXTURE | GRALLOC_USAGE_HW_COMPOSER;
++    constexpr uint64_t excluded = GRALLOC_USAGE_PROTECTED | GRALLOC_USAGE_HW_CAMERA_MASK |
++            GRALLOC_USAGE_HW_VIDEO_ENCODER | GRALLOC_USAGE_HW_RENDER | GRALLOC_USAGE_SW_WRITE_MASK;
++    if ((buffer.getUsage() & (required | excluded)) != required) return false;
++
++    static const bool onTablet = base::GetProperty("ro.product.vendor.device", "") == "TB132FU";
++    return onTablet;
++}
++
++} // namespace android::renderengine::impl
+diff --git a/libs/renderengine/skia/AutoBackendTexture.cpp b/libs/renderengine/skia/AutoBackendTexture.cpp
+index acf933869b0ebe7cf5a40d2d1e28481a653b7a28..c41504ccaef77fae547f73f15f453f5f26a0abf9 100644
+--- a/libs/renderengine/skia/AutoBackendTexture.cpp
++++ b/libs/renderengine/skia/AutoBackendTexture.cpp
+@@ -61,15 +61,26 @@ void AutoBackendTexture::releaseImageProc(SkImages::ReleaseContext releaseContex
+ }
+ 
+ sk_sp<SkImage> AutoBackendTexture::makeImage(ui::Dataspace dataspace, SkAlphaType alphaType,
+-                                             ftl::Flags<ColorSpaceOptions> options) {
++                                             ftl::Flags<ColorSpaceOptions> options,
++                                             uint64_t videoFrameId) {
+     SFTRACE_CALL();
+ 
++    // Rebinding an external video texture can run a full MDP conversion.
++    // Keep the same SkImage (and its existing release callback) only while
++    // drawing the exact same submitted frame on this read-only texture.
++    if (videoFrameId && videoFrameId == mVideoFrameId && mImage && mDataspace == dataspace &&
++        mImageAlpha == alphaType && mImageOptions == options) {
++        return mImage;
++    }
+     sk_sp<SkImage> image =
+             mBackendTexture->makeImage(alphaType, dataspace, releaseImageProc, this, options);
+     // The following ref will be counteracted by releaseProc, when SkImage is discarded.
+     ref();
+ 
+     mImage = image;
++    mVideoFrameId = image && !mBackendTexture->isOutputBuffer() ? videoFrameId : 0;
++    mImageAlpha = alphaType;
++    mImageOptions = options;
+     mDataspace = dataspace;
+     return mImage;
+ }
+@@ -79,6 +90,7 @@ sk_sp<SkSurface> AutoBackendTexture::getOrCreateSurface(ui::Dataspace dataspace,
+     SFTRACE_CALL();
+     LOG_ALWAYS_FATAL_IF(!mBackendTexture->isOutputBuffer(),
+                         "You can't generate an SkSurface for a read-only texture");
++    mVideoFrameId = 0;
+     if (!mSurface.get() || mDataspace != dataspace) {
+         sk_sp<SkSurface> surface =
+                 mBackendTexture->makeSurface(dataspace, releaseSurfaceProc, this, options);
+diff --git a/libs/renderengine/skia/AutoBackendTexture.h b/libs/renderengine/skia/AutoBackendTexture.h
+index abb1c011305d94c813b3da391b069589f8fa3f68..d5d3a8feb0815b00efe7d72d8fb14fbf3611aafc 100644
+--- a/libs/renderengine/skia/AutoBackendTexture.h
++++ b/libs/renderengine/skia/AutoBackendTexture.h
+@@ -92,12 +92,12 @@ public:
+             }
+         }
+ 
+-        // Makes a new SkImage from the texture content.
+-        // As SkImages are immutable but buffer content is not, we create
+-        // a new SkImage every time.
++        // Caller must still wait for the acquire fence before every use.
++        // Zero preserves the normal mutable-buffer path.
+         sk_sp<SkImage> makeImage(ui::Dataspace dataspace, SkAlphaType alphaType,
+-                                 ftl::Flags<ColorSpaceOptions> options = ColorSpaceOptions::None) {
+-            return mTexture->makeImage(dataspace, alphaType, options);
++                                 ftl::Flags<ColorSpaceOptions> options = ColorSpaceOptions::None,
++                                 uint64_t videoFrameId = 0) {
++            return mTexture->makeImage(dataspace, alphaType, options, videoFrameId);
+         }
+ 
+         // Makes a new SkSurface from the texture content, if needed.
+@@ -132,11 +132,8 @@ private:
+     // should be deleted from local tracking.
+     void unref(bool releaseLocalResources);
+ 
+-    // Makes a new SkImage from the texture content.
+-    // As SkImages are immutable but buffer content is not, we create
+-    // a new SkImage every time.
+     sk_sp<SkImage> makeImage(ui::Dataspace dataspace, SkAlphaType alphaType,
+-                             ftl::Flags<ColorSpaceOptions> options = ColorSpaceOptions::None);
++                             ftl::Flags<ColorSpaceOptions> options, uint64_t videoFrameId);
+ 
+     // Makes a new SkSurface from the texture content, if needed.
+     sk_sp<SkSurface> getOrCreateSurface(
+@@ -153,6 +150,9 @@ private:
+     std::unique_ptr<SkiaBackendTexture> mBackendTexture;
+     int mUsageCount = 0;
+     sk_sp<SkImage> mImage = nullptr;
++    uint64_t mVideoFrameId = 0;
++    SkAlphaType mImageAlpha = kUnknown_SkAlphaType;
++    ftl::Flags<ColorSpaceOptions> mImageOptions = ColorSpaceOptions::None;
+     sk_sp<SkSurface> mSurface = nullptr;
+     ui::Dataspace mDataspace = ui::Dataspace::UNKNOWN;
+ };
+diff --git a/libs/renderengine/skia/SkiaRenderEngine.cpp b/libs/renderengine/skia/SkiaRenderEngine.cpp
+index d6cfad6310cfd130b7ae8001694e69a0f1f1f534..ab8fdeb041e849cf4f3371b257701a585c3b9451 100644
+--- a/libs/renderengine/skia/SkiaRenderEngine.cpp
++++ b/libs/renderengine/skia/SkiaRenderEngine.cpp
+@@ -83,6 +83,7 @@
+ #include <numeric>
+ 
+ #include <renderengine/ColorSpaces.h>
++#include <renderengine/impl/Tb132fuVideo.h>
+ #include "Cache.h"
+ #include "ShaderCache.h"
+ #include "compat/SkiaGpuContext.h"
+@@ -605,6 +606,11 @@ void SkiaRenderEngine::mapExternalTextureBuffer(const sp<GraphicBuffer>& buffer,
+     std::lock_guard<std::mutex> lock(mRenderingMutex);
+     mGraphicBufferExternalRefs[buffer->getId()]++;
+ 
++    // This async task has neither an acquire fence nor a consumer release
++    // fence. A decoder may already be writing the next frame by the time
++    // it runs. Keep the reference and import only for an actual draw.
++    if (!isRenderable && impl::isTb132fuMdpInput(*buffer)) return;
++
+     if (const auto& iter = cache.find(buffer->getId()); iter == cache.end()) {
+         if (FlagManager::getInstance().renderable_buffer_usage()) {
+             isRenderable = buffer->getUsage() & GRALLOC_USAGE_HW_RENDER;
+@@ -664,15 +670,24 @@ void SkiaRenderEngine::unmapExternalTextureBuffer(sp<GraphicBuffer>&& buffer) {
+ 
+ std::shared_ptr<AutoBackendTexture::LocalRef> SkiaRenderEngine::getOrCreateBackendTexture(
+         const sp<GraphicBuffer>& buffer, bool isOutputBuffer) {
+-    if (isBufferCacheable(*buffer, isOutputBuffer)) {
++    const bool cacheable = isBufferCacheable(*buffer, isOutputBuffer);
++    if (cacheable) {
+         if (const auto& it = mTextureCache.find(buffer->getId()); it != mTextureCache.end()) {
+             return it->second;
+         }
+     }
+     std::unique_ptr<SkiaBackendTexture> backendTexture =
+             getActiveContext()->makeBackendTexture(buffer->toAHardwareBuffer(), isOutputBuffer);
+-    return std::make_shared<AutoBackendTexture::LocalRef>(std::move(backendTexture),
+-                                                          mTextureCleanupMgr);
++    auto ref = std::make_shared<AutoBackendTexture::LocalRef>(std::move(backendTexture),
++                                                              mTextureCleanupMgr);
++    // Match the normal cache lifetime. An unmap can precede this draw, in
++    // which case only the caller should hold the texture.
++    if (cacheable && !isOutputBuffer && !mInProtectedContext &&
++        impl::isTb132fuMdpInput(*buffer) && mGraphicBufferExternalRefs.contains(buffer->getId())) {
++        mTextureCache.emplace(buffer->getId(), ref);
++        SFTRACE_INT("RE NumCachedImportedAHBs", mTextureCache.size());
++    }
++    return ref;
+ }
+ 
+ bool SkiaRenderEngine::isBufferCacheable(const GraphicBuffer& buffer, bool isOutputBuffer) {
+@@ -1884,8 +1899,13 @@ void SkiaRenderEngine::drawLayersInternal(
+                         : item.usePremultipliedAlpha ? kPremul_SkAlphaType
+                                                      : kUnpremul_SkAlphaType;
+             }
+-            sk_sp<SkImage> image =
+-                    imageTextureRef->makeImage(layerDataspace, alphaType, colorSpaceOptions);
++            const uint64_t videoFrameId =
++                    item.videoFrameId && !mInProtectedContext &&
++                            impl::isTb132fuMdpInput(*item.buffer->getBuffer())
++                    ? item.videoFrameId
++                    : 0;
++            sk_sp<SkImage> image = imageTextureRef->makeImage(layerDataspace, alphaType,
++                                                               colorSpaceOptions, videoFrameId);
+             // If the image could not be created in such a way to respect item.isOpaque, then we
+             // need to use a workaround where we treat the image as premultiplied and apply
+             // SkBlendMode::kPlus with opaque black.
+diff --git a/services/surfaceflinger/CompositionEngine/include/compositionengine/CompositionRefreshArgs.h b/services/surfaceflinger/CompositionEngine/include/compositionengine/CompositionRefreshArgs.h
+index 27f791fac2c335e7c9f3a0bf2129a1f774c8dd48..5837ea7bebf02db26f0173130970f0710c983365 100644
+--- a/services/surfaceflinger/CompositionEngine/include/compositionengine/CompositionRefreshArgs.h
++++ b/services/surfaceflinger/CompositionEngine/include/compositionengine/CompositionRefreshArgs.h
+@@ -27,6 +27,7 @@
+ #include <compositionengine/OutputColorSetting.h>
+ #include <math/mat4.h>
+ #include <scheduler/interface/ICompositor.h>
++#include <ui/DisplayId.h>
+ #include <ui/FenceTime.h>
+ #include <ui/Transform.h>
+ 
+@@ -67,6 +68,9 @@ struct CompositionRefreshArgs {
+     // Forces a color mode on the outputs being refreshed
+     ui::ColorMode forceOutputColorMode{ui::ColorMode::NATIVE};
+ 
++    // When set, manual color choices apply only to SDR on this physical display.
++    std::optional<PhysicalDisplayId> sdrColorModeDisplay;
++
+     // Used to correctly apply an inverse-display buffer transform if applicable
+     ui::Transform::RotationFlags internalDisplayRotationFlags{ui::Transform::ROT_0};
+ 
 diff --git a/services/surfaceflinger/CompositionEngine/include/compositionengine/impl/ClientCompositionRequestCache.h b/services/surfaceflinger/CompositionEngine/include/compositionengine/impl/ClientCompositionRequestCache.h
 index c14a6e8d995c8ca88e4416bdd4d0afd752d2a264..993e1eb7a449870237a6cd642520097bc59e2caa 100644
 --- a/services/surfaceflinger/CompositionEngine/include/compositionengine/impl/ClientCompositionRequestCache.h
@@ -76,9 +386,18 @@ index c14a6e8d995c8ca88e4416bdd4d0afd752d2a264..993e1eb7a449870237a6cd642520097b
  private:
      uint32_t mMaxCacheSize;
 diff --git a/services/surfaceflinger/CompositionEngine/include/compositionengine/impl/Output.h b/services/surfaceflinger/CompositionEngine/include/compositionengine/impl/Output.h
-index 2379aced799964749e1f8e971faba99e196b41e9..82d238ae308500fa237d10dc58f38df2fc777a71 100644
+index 2379aced799964749e1f8e971faba99e196b41e9..a59343ef2b7c0cc0a46766c76fd51110530fd60e 100644
 --- a/services/surfaceflinger/CompositionEngine/include/compositionengine/impl/Output.h
 +++ b/services/surfaceflinger/CompositionEngine/include/compositionengine/impl/Output.h
+@@ -181,7 +181,7 @@ private:
+     compositionengine::OutputLayer* findLayerRequestingBackgroundComposition() const;
+     void sanitizeOutputLayers() const;
+     void finishPrepareFrame();
+-    ui::Dataspace getBestDataspace(ui::Dataspace*, bool*) const;
++    ui::Dataspace getBestDataspace(ui::Dataspace*, bool*, bool* outExtendedRange) const;
+     compositionengine::Output::ColorProfile pickColorProfile(
+             const compositionengine::CompositionRefreshArgs&) const;
+     void updateHwcAsyncWorker();
 @@ -197,6 +197,7 @@ private:
      OutputLayer* mLayerRequestingBackgroundBlur = nullptr;
      std::unique_ptr<ClientCompositionRequestCache> mClientCompositionRequestCache;
@@ -107,7 +426,7 @@ index e1ebb6759a9e9e771d609dd360bf47346a587594..5e25e27467de719e9a75061bf5d38073
      float displayBrightnessNits{-1.f};
  
 diff --git a/services/surfaceflinger/CompositionEngine/src/Output.cpp b/services/surfaceflinger/CompositionEngine/src/Output.cpp
-index 046441b902537744d79fff6b226b3131ed7ba80e..72ba3edf7b5d6fe70852975fb63118df05c0b989 100644
+index 046441b902537744d79fff6b226b3131ed7ba80e..31415fa6ba4a52663d487420d8e2c2ab3b5e4fb8 100644
 --- a/services/surfaceflinger/CompositionEngine/src/Output.cpp
 +++ b/services/surfaceflinger/CompositionEngine/src/Output.cpp
 @@ -147,6 +147,8 @@ void Output::setCompositionEnabled(bool enabled) {
@@ -147,17 +466,86 @@ index 046441b902537744d79fff6b226b3131ed7ba80e..72ba3edf7b5d6fe70852975fb63118df
                                        refreshArgs.internalDisplayRotationFlags,
                                        properties ? properties->lutProperties : std::nullopt);
  
-@@ -1075,7 +1089,7 @@ ui::Dataspace Output::getBestDataspace(ui::Dataspace* outHdrDataSpace,
-             case ui::Dataspace::BT2020_ITU_PQ:
+@@ -1047,7 +1061,8 @@ void Output::updateColorProfile(const compositionengine::CompositionRefreshArgs&
+ //  - Dataspace::BT2020_HLG
+ //  - Dataspace::BT2020_PQ
+ ui::Dataspace Output::getBestDataspace(ui::Dataspace* outHdrDataSpace,
+-                                       bool* outIsHdrClientComposition) const {
++                                       bool* outIsHdrClientComposition,
++                                       bool* outExtendedRange) const {
+     ui::Dataspace bestDataSpace = ui::Dataspace::V0_SRGB;
+     *outHdrDataSpace = ui::Dataspace::UNKNOWN;
+ 
+@@ -1059,13 +1074,20 @@ ui::Dataspace Output::getBestDataspace(ui::Dataspace* outHdrDataSpace,
+     }
+ 
+     for (const auto* layer : getOutputLayersOrderedByZ()) {
+-        switch (layer->getLayerFE().getCompositionState()->dataspace.get()) {
++        const auto* state = layer->getLayerFE().getCompositionState();
++        if (outExtendedRange && (state->desiredHdrSdrRatio > 1.f ||
++                                 state->hdrMetadata.validTypes != 0 || state->agtm.has_value())) {
++            *outExtendedRange = true;
++        }
++        switch (state->dataspace.get()) {
+             case ui::Dataspace::V0_SCRGB:
+             case ui::Dataspace::V0_SCRGB_LINEAR:
+             case ui::Dataspace::BT2020:
+             case ui::Dataspace::BT2020_ITU:
+             case ui::Dataspace::BT2020_LINEAR:
+             case ui::Dataspace::DISPLAY_BT2020:
++                // Remember extended content even when a later UI layer selects P3.
++                if (outExtendedRange) *outExtendedRange = true;
+                 bestDataSpace = ui::Dataspace::DISPLAY_BT2020;
+                 break;
+             case ui::Dataspace::DISPLAY_P3:
+@@ -1076,7 +1098,7 @@ ui::Dataspace Output::getBestDataspace(ui::Dataspace* outHdrDataSpace,
                  bestDataSpace = ui::Dataspace::DISPLAY_P3;
                  *outHdrDataSpace = ui::Dataspace::BT2020_PQ;
--                *outIsHdrClientComposition =
-+                *outIsHdrClientComposition = getState().needsLegacyClientComposition() ||
-                         layer->getLayerFE().getCompositionState()->forceClientComposition;
+                 *outIsHdrClientComposition =
+-                        layer->getLayerFE().getCompositionState()->forceClientComposition;
++                        getState().needsLegacyClientComposition() || state->forceClientComposition;
                  break;
              case ui::Dataspace::BT2020_HLG:
+             case ui::Dataspace::BT2020_ITU_HLG:
+@@ -1097,16 +1119,30 @@ ui::Dataspace Output::getBestDataspace(ui::Dataspace* outHdrDataSpace,
+ 
+ compositionengine::Output::ColorProfile Output::pickColorProfile(
+         const compositionengine::CompositionRefreshArgs& refreshArgs) const {
+-    if (refreshArgs.outputColorSetting == OutputColorSetting::kUnmanaged) {
+-        return ColorProfile{ui::ColorMode::NATIVE, ui::Dataspace::UNKNOWN,
+-                            ui::RenderIntent::COLORIMETRIC};
+-    }
++    const bool unmanaged = refreshArgs.outputColorSetting == OutputColorSetting::kUnmanaged;
++    const auto& target = refreshArgs.sdrColorModeDisplay;
++    const ColorProfile native{ui::ColorMode::NATIVE, ui::Dataspace::UNKNOWN,
++                              ui::RenderIntent::COLORIMETRIC};
++    if (unmanaged && !target) return native;
+ 
+     ui::Dataspace hdrDataSpace;
+     bool isHdrClientComposition = false;
+-    ui::Dataspace bestDataSpace = getBestDataspace(&hdrDataSpace, &isHdrClientComposition);
++    bool extendedRange = false;
++    ui::Dataspace bestDataSpace = getBestDataspace(&hdrDataSpace, &isHdrClientComposition,
++                                                   target ? &extendedRange : nullptr);
++    auto forcedMode = refreshArgs.forceOutputColorMode;
++    if (target) {
++        // Keep the platform choice for external, virtual and HDR outputs, including
++        // legacy HDR composers that consume HDR layers in an SDR output space.
++        const auto id = getDisplayId();
++        if (!id || *id != *target || hdrDataSpace != ui::Dataspace::UNKNOWN || extendedRange) {
++            forcedMode = ui::ColorMode::NATIVE; // No forced composition space.
++        } else if (unmanaged) {
++            return native;
++        }
++    }
+ 
+-    switch (refreshArgs.forceOutputColorMode) {
++    switch (forcedMode) {
+         case ui::ColorMode::SRGB:
+             bestDataSpace = ui::Dataspace::V0_SRGB;
+             break;
 diff --git a/services/surfaceflinger/CompositionEngine/tests/OutputTest.cpp b/services/surfaceflinger/CompositionEngine/tests/OutputTest.cpp
-index 37f9ffe700f3d37419bb65a7b7f11d710b178dac..7494644d00267933a1964949bb07e5ee0cc705bf 100644
+index 37f9ffe700f3d37419bb65a7b7f11d710b178dac..9ce982d0cee445c48c5c527b0d7c070fcb2c8eb6 100644
 --- a/services/surfaceflinger/CompositionEngine/tests/OutputTest.cpp
 +++ b/services/surfaceflinger/CompositionEngine/tests/OutputTest.cpp
 @@ -616,6 +616,53 @@ TEST_F(OutputTest, setRenderSurfaceResetsBounds) {
@@ -245,6 +633,74 @@ index 37f9ffe700f3d37419bb65a7b7f11d710b178dac..7494644d00267933a1964949bb07e5ee
  TEST_F(OutputUpdateAndWriteCompositionStateTest, doesNothingIfOutputNotEnabled) {
      InjectedLayer layer1;
      InjectedLayer layer2;
+@@ -2182,6 +2253,8 @@ struct OutputUpdateColorProfileTest : public testing::Test {
+         // Sets up the helper functions called by the function under test to use
+         // mock implementations.
+         MOCK_METHOD1(setColorProfile, void(const ColorProfile&));
++        ftl::Optional<DisplayId> getDisplayId() const override { return id; }
++        ftl::Optional<DisplayId> id;
+     };
+ 
+     struct Layer {
+@@ -2242,6 +2315,58 @@ TEST_F(OutputUpdateColorProfileTest, setsAColorProfileWhenUnmanaged) {
+     mOutput.updateColorProfile(mRefreshArgs);
+ }
+ 
++TEST_F(OutputUpdateColorProfileTest, scopedP3DoesNotOverrideAnExternalDisplay) {
++    mRefreshArgs.outputColorSetting = OutputColorSetting::kManaged;
++    mRefreshArgs.forceOutputColorMode = ui::ColorMode::DISPLAY_P3;
++    mRefreshArgs.sdrColorModeDisplay = PhysicalDisplayId::fromPort(0);
++    mOutput.id = PhysicalDisplayId::fromPort(1);
++    mLayer1.mLayerFEState.dataspace = ui::Dataspace::V0_SRGB;
++    EXPECT_CALL(mOutput, getOutputLayerCount()).WillRepeatedly(Return(1u));
++    EXPECT_CALL(*mDisplayColorProfile,
++                getBestColorMode(ui::Dataspace::V0_SRGB, ui::RenderIntent::COLORIMETRIC, _, _, _))
++            .WillOnce(DoAll(SetArgPointee<2>(ui::Dataspace::V0_SRGB),
++                            SetArgPointee<3>(ui::ColorMode::SRGB),
++                            SetArgPointee<4>(ui::RenderIntent::COLORIMETRIC)));
++    EXPECT_CALL(mOutput, setColorProfile(_));
++    mOutput.updateColorProfile(mRefreshArgs);
++}
++
++TEST_F(OutputUpdateColorProfileTest, scopedSrgbDoesNotReplaceLegacyHdrFallback) {
++    mRefreshArgs.outputColorSetting = OutputColorSetting::kManaged;
++    mRefreshArgs.forceOutputColorMode = ui::ColorMode::SRGB;
++    mRefreshArgs.sdrColorModeDisplay = PhysicalDisplayId::fromPort(0);
++    mOutput.id = PhysicalDisplayId::fromPort(0);
++    mLayer1.mLayerFEState.dataspace = ui::Dataspace::BT2020_ITU_PQ;
++    EXPECT_CALL(mOutput, getOutputLayerCount()).WillRepeatedly(Return(1u));
++    EXPECT_CALL(*mDisplayColorProfile, hasLegacyHdrSupport(ui::Dataspace::BT2020_PQ))
++            .WillOnce(Return(true));
++    EXPECT_CALL(*mDisplayColorProfile,
++                getBestColorMode(ui::Dataspace::DISPLAY_P3, ui::RenderIntent::COLORIMETRIC, _, _, _))
++            .WillOnce(DoAll(SetArgPointee<2>(ui::Dataspace::DISPLAY_P3),
++                            SetArgPointee<3>(ui::ColorMode::DISPLAY_P3),
++                            SetArgPointee<4>(ui::RenderIntent::COLORIMETRIC)));
++    EXPECT_CALL(mOutput, setColorProfile(_));
++    mOutput.updateColorProfile(mRefreshArgs);
++}
++
++TEST_F(OutputUpdateColorProfileTest, scopedNativeKeepsHlgToneMapping) {
++    mRefreshArgs.outputColorSetting = OutputColorSetting::kUnmanaged;
++    mRefreshArgs.sdrColorModeDisplay = PhysicalDisplayId::fromPort(0);
++    mOutput.id = PhysicalDisplayId::fromPort(0);
++    mLayer1.mLayerFEState.dataspace = ui::Dataspace::BT2020_HLG;
++    EXPECT_CALL(mOutput, getOutputLayerCount()).WillRepeatedly(Return(1u));
++    EXPECT_CALL(*mDisplayColorProfile, hasLegacyHdrSupport(ui::Dataspace::BT2020_HLG))
++            .WillOnce(Return(false));
++    EXPECT_CALL(*mDisplayColorProfile,
++                getBestColorMode(ui::Dataspace::BT2020_HLG, ui::RenderIntent::TONE_MAP_COLORIMETRIC,
++                                 _, _, _))
++            .WillOnce(DoAll(SetArgPointee<2>(ui::Dataspace::BT2020_HLG),
++                            SetArgPointee<3>(ui::ColorMode::BT2100_HLG),
++                            SetArgPointee<4>(ui::RenderIntent::TONE_MAP_COLORIMETRIC)));
++    EXPECT_CALL(mOutput, setColorProfile(_));
++    mOutput.updateColorProfile(mRefreshArgs);
++}
++
+ struct OutputUpdateColorProfileTest_GetBestColorModeResultBecomesSetProfile
+       : public OutputUpdateColorProfileTest {
+     OutputUpdateColorProfileTest_GetBestColorModeResultBecomesSetProfile() {
 diff --git a/services/surfaceflinger/DisplayHardware/ComposerHal.h b/services/surfaceflinger/DisplayHardware/ComposerHal.h
 index 00897e20217e91f8bf450d9da8143d6873096505..5f7136cafeeccb136d6cb7a1dae95dd473fbeef7 100644
 --- a/services/surfaceflinger/DisplayHardware/ComposerHal.h
@@ -271,6 +727,30 @@ index 727dc5cfb778d66e4db560857b5c78f8679f77f6..0bafb5d3f718a461b86cc87c07bcc051
      bool isSupported(OptionalFeature) const override;
      bool isVrrSupported() const override;
      bool isDisplayCommandModesetSupported() const override;
+diff --git a/services/surfaceflinger/FrontEnd/LayerSnapshot.cpp b/services/surfaceflinger/FrontEnd/LayerSnapshot.cpp
+index f507c3d988a8c846ac3d31e7000ccef3454c6e10..351d1a867e5e0b14386e77e252fd057e03d6aac3 100644
+--- a/services/surfaceflinger/FrontEnd/LayerSnapshot.cpp
++++ b/services/surfaceflinger/FrontEnd/LayerSnapshot.cpp
+@@ -488,6 +488,7 @@ void LayerSnapshot::merge(const RequestedLayerState& requested, bool forceUpdate
+     clientChanges = requested.what;
+     changes = requested.changes;
+     autoRefresh = requested.autoRefresh;
++    videoFrameId = requested.videoFrameId;
+     contentDirty = requested.what & layer_state_t::CONTENT_DIRTY || autoRefresh;
+     hasReadyFrame = autoRefresh;
+     sidebandStreamHasFrame = requested.hasSidebandStreamFrame();
+diff --git a/services/surfaceflinger/FrontEnd/LayerSnapshot.h b/services/surfaceflinger/FrontEnd/LayerSnapshot.h
+index 45e75236510b3d1c7988b131f73ac9628670f4bf..857af383db0802f8b51397217f2339f595f438bb 100644
+--- a/services/surfaceflinger/FrontEnd/LayerSnapshot.h
++++ b/services/surfaceflinger/FrontEnd/LayerSnapshot.h
+@@ -110,6 +110,7 @@ struct LayerSnapshot : public compositionengine::LayerFECompositionState {
+     Rect bufferSize;
+     TrackedPrimitive<FloatRect, TrackedField::kSourceBounds> croppedBufferSize;
+     std::shared_ptr<renderengine::ExternalTexture> externalTexture;
++    uint64_t videoFrameId = 0;
+     gui::LayerMetadata layerMetadata;
+     gui::LayerMetadata relativeLayerMetadata;
+     bool hasReadyFrame; // used in post composition to check if there is another frame ready
 diff --git a/services/surfaceflinger/FrontEnd/LayerSnapshotBuilder.cpp b/services/surfaceflinger/FrontEnd/LayerSnapshotBuilder.cpp
 index 76b4b3e2603c5edc4f0c8a4abddef5a73d3627e5..085cf621ffeacd2bb9a27d6b814a2be2efd0a69d 100644
 --- a/services/surfaceflinger/FrontEnd/LayerSnapshotBuilder.cpp
@@ -307,6 +787,85 @@ index 76b4b3e2603c5edc4f0c8a4abddef5a73d3627e5..085cf621ffeacd2bb9a27d6b814a2be2
              snapshot.stretchEffect.hasEffect() || snapshot.edgeExtensionEffect.hasEffect() ||
              snapshot.borderSettings.strokeWidth > 0 ||
              !snapshot.boxShadowSettings.boxShadows.empty() || snapshot.renderCommandBufferFrameId ||
+diff --git a/services/surfaceflinger/FrontEnd/RequestedLayerState.cpp b/services/surfaceflinger/FrontEnd/RequestedLayerState.cpp
+index 1452206ce7fbf85e53710b12321263d1ee07ccb7..a5f330287672c807ba380f550edff41bf5b296c7 100644
+--- a/services/surfaceflinger/FrontEnd/RequestedLayerState.cpp
++++ b/services/surfaceflinger/FrontEnd/RequestedLayerState.cpp
+@@ -20,8 +20,11 @@
+ #include <common/trace.h>
+ #include <log/log.h>
+ #include <private/android_filesystem_config.h>
++#include <renderengine/impl/Tb132fuVideo.h>
+ #include <sys/types.h>
+ 
++#include <atomic>
++
+ #include <scheduler/Fps.h>
+ 
+ #include <gui/OoprQueue.h>
+@@ -217,9 +220,26 @@ void RequestedLayerState::merge(const ResolvedComposerState& resolvedComposerSta
+         changes |= RequestedLayerState::Changes::Content;
+     }
+ 
++    // The producer may reuse both a frame number and a GraphicBuffer. Only
++    // reuse a converted video image within one setBuffer transaction.
++    if (autoRefresh ||
++        (clientState.what &
++         (layer_state_t::eAutoRefreshChanged | layer_state_t::eSurfaceDamageRegionChanged |
++          layer_state_t::eDataspaceChanged | layer_state_t::eHdrMetadataChanged |
++          layer_state_t::eSidebandStreamChanged))) {
++        videoFrameId = 0;
++    }
+     if (clientState.what & layer_state_t::eBufferChanged) {
+         externalTexture = resolvedComposerState.externalTexture;
+         const bool hasBuffer = externalTexture != nullptr;
++        videoFrameId = 0;
++        if (hasBuffer && bufferData && !autoRefresh && !sidebandStream &&
++            externalTexture->getBuffer() &&
++            !(externalTexture->getUsage() & AHARDWAREBUFFER_USAGE_FRONT_BUFFER) &&
++            renderengine::impl::isTb132fuMdpInput(*externalTexture->getBuffer())) {
++            static std::atomic<uint64_t> nextFrame{1};
++            videoFrameId = nextFrame.fetch_add(1, std::memory_order_relaxed);
++        }
+         if (hasBuffer || hasBuffer != hadBuffer) {
+             changes |= RequestedLayerState::Changes::Buffer;
+             uint32_t newBufferWidth, newBufferHeight;
+diff --git a/services/surfaceflinger/FrontEnd/RequestedLayerState.h b/services/surfaceflinger/FrontEnd/RequestedLayerState.h
+index b5b1c176c273b51a8e3a16cd6dd1801e0a55d13c..58844eaccf7096eebfb301fb04811892e2108ee2 100644
+--- a/services/surfaceflinger/FrontEnd/RequestedLayerState.h
++++ b/services/surfaceflinger/FrontEnd/RequestedLayerState.h
+@@ -127,6 +127,7 @@ struct RequestedLayerState : layer_state_t {
+     bool protectedByApp{false}; // application requires protected path to external sink
+     ui::Transform requestedTransform;
+     std::shared_ptr<renderengine::ExternalTexture> externalTexture;
++    uint64_t videoFrameId = 0;
+     gui::GameMode gameMode;
+     scheduler::LayerInfo::FrameRate requestedFrameRate;
+     uint32_t parentId = UNASSIGNED_LAYER_ID;
+diff --git a/services/surfaceflinger/LayerFE.cpp b/services/surfaceflinger/LayerFE.cpp
+index 396fa037472f0e81abe40ccf0986f8d70ed225b4..9d882803c927d12ef185160e7fb97afbb9b78155 100644
+--- a/services/surfaceflinger/LayerFE.cpp
++++ b/services/surfaceflinger/LayerFE.cpp
+@@ -222,6 +222,7 @@ std::optional<compositionengine::LayerFE::LayerSettings> LayerFE::prepareClientC
+ void LayerFE::prepareClearClientComposition(LayerFE::LayerSettings& layerSettings,
+                                             bool blackout) const {
+     layerSettings.source.buffer.buffer = nullptr;
++    layerSettings.source.buffer.videoFrameId = 0;
+     layerSettings.renderCommandBufferConsumer = nullptr;
+     layerSettings.ooprCache = nullptr;
+     layerSettings.renderCommandBufferFrameId = 0;
+@@ -266,6 +267,11 @@ void LayerFE::prepareBufferStateClientComposition(
+     }
+ 
+     layerSettings.source.buffer.buffer = mSnapshot->externalTexture;
++    if (mSnapshot->videoFrameId && !mSnapshot->autoRefresh && !mSnapshot->isFrontBuffered() &&
++        !mSnapshot->isSecure &&
++        !mSnapshot->hasProtectedContent.get() && !mSnapshot->sidebandStream) {
++        layerSettings.source.buffer.videoFrameId = mSnapshot->videoFrameId;
++    }
+     layerSettings.source.buffer.isOpaque = mSnapshot->contentOpaque.get();
+     layerSettings.source.buffer.fence = mSnapshot->acquireFence;
+     layerSettings.source.buffer.usePremultipliedAlpha = mSnapshot->premultipliedAlpha;
 diff --git a/services/surfaceflinger/Scheduler/RefreshRateSelector.cpp b/services/surfaceflinger/Scheduler/RefreshRateSelector.cpp
 index ece6fbc1da601e1b4848faa2b0aa8422f248c99b..cacabb6be8b57428ace88082e136d86e90963375 100644
 --- a/services/surfaceflinger/Scheduler/RefreshRateSelector.cpp
@@ -387,10 +946,18 @@ index d2fc0ff0707546a07a54021d331f080383b9e4cc..0ce4cef9ff80b8c969dc4415c8e76b6f
  
      const Policy* getCurrentPolicyLocked() const REQUIRES(mLock);
 diff --git a/services/surfaceflinger/SurfaceFlinger.cpp b/services/surfaceflinger/SurfaceFlinger.cpp
-index 9ca23b8cfbbb1aab498a3b035c7054e22839e530..8dff4d1443b250f21b8c6704149fa1fda25e86fd 100644
+index 9ca23b8cfbbb1aab498a3b035c7054e22839e530..4c66da4362be1a3343fa0fee0ed459551e95a237 100644
 --- a/services/surfaceflinger/SurfaceFlinger.cpp
 +++ b/services/surfaceflinger/SurfaceFlinger.cpp
-@@ -2547,6 +2547,61 @@ status_t SurfaceFlinger::setDisplayBrightness(const sp<IBinder>& displayToken,
+@@ -89,6 +89,7 @@
+ #include <processgroup/processgroup.h>
+ #include <renderengine/RenderEngine.h>
+ #include <renderengine/impl/ExternalTexture.h>
++#include <renderengine/impl/Tb132fuVideo.h>
+ #include <scheduler/FrameTargeter.h>
+ #include <statslog_surfaceflinger_bootstrap.h>
+ #include <sys/types.h>
+@@ -2547,6 +2548,61 @@ status_t SurfaceFlinger::setDisplayBrightness(const sp<IBinder>& displayToken,
                     const bool supportsDisplayBrightnessCommand =
                             getHwComposer().getComposer()->isSupported(
                                     Hwc2::Composer::OptionalFeature::DisplayBrightnessCommand);
@@ -452,7 +1019,21 @@ index 9ca23b8cfbbb1aab498a3b035c7054e22839e530..8dff4d1443b250f21b8c6704149fa1fd
                     // If we support applying display brightness as a command, then we also support
                     // dimming SDR layers.
                     if (supportsDisplayBrightnessCommand) {
-@@ -4025,9 +4080,22 @@ void SurfaceFlinger::setForcedClientCompositionLayerStacks(
+@@ -3667,6 +3723,13 @@ CompositeResultsPerDisplay SurfaceFlinger::composite(
+     refreshArgs.bufferIdsToUncache = std::move(mBufferIdsToUncache);
+     refreshArgs.outputColorSetting = mDisplayColorSetting;
+     refreshArgs.forceOutputColorMode = mForceColorMode;
++    static const bool scopePanelColorModes =
++            base::GetProperty("ro.product.vendor.device", "") == "TB132FU";
++    if (scopePanelColorModes && mSupportsWideColor &&
++        (mDisplayColorSetting == DisplayColorSetting::kUnmanaged ||
++         mForceColorMode == ui::ColorMode::SRGB || mForceColorMode == ui::ColorMode::DISPLAY_P3)) {
++        refreshArgs.sdrColorModeDisplay = mFrontInternalDisplayId.load();
++    }
+ 
+     const bool forceDisplayRefresh = mGeometryDirty.exchange(false);
+     refreshArgs.updatingOutputGeometryThisFrame = mVisibleRegionsDirty;
+@@ -4025,9 +4088,22 @@ void SurfaceFlinger::setForcedClientCompositionLayerStacks(
      }
  
      const auto& displays = FTL_FAKE_GUARD(mStateLock, mDisplays);
@@ -477,7 +1058,7 @@ index 9ca23b8cfbbb1aab498a3b035c7054e22839e530..8dff4d1443b250f21b8c6704149fa1fd
          }
          return;
      }
-@@ -5118,7 +5186,16 @@ void SurfaceFlinger::processDisplayChanged(const wp<IBinder>& displayToken,
+@@ -5118,7 +5194,16 @@ void SurfaceFlinger::processDisplayChanged(const wp<IBinder>& displayToken,
      }();
      // Recreate the DisplayDevice if the surface or sequence ID changed.
      if (didVirtualDisplaySurfaceChange || currentState.sequenceId != drawingState.sequenceId) {
@@ -494,7 +1075,7 @@ index 9ca23b8cfbbb1aab498a3b035c7054e22839e530..8dff4d1443b250f21b8c6704149fa1fd
              display->disconnect();
              if (const auto virtualDisplayIdVariant = display->getVirtualDisplayIdVariant()) {
                  releaseVirtualDisplay(*virtualDisplayIdVariant);
-@@ -5141,6 +5218,16 @@ void SurfaceFlinger::processDisplayChanged(const wp<IBinder>& displayToken,
+@@ -5141,6 +5226,16 @@ void SurfaceFlinger::processDisplayChanged(const wp<IBinder>& displayToken,
          }
  
          processDisplayAdded(displayToken, currentState);
@@ -511,3 +1092,17 @@ index 9ca23b8cfbbb1aab498a3b035c7054e22839e530..8dff4d1443b250f21b8c6704149fa1fd
  
          if (currentState.isPhysical()) {
              static_cast<void>(
+@@ -5948,8 +6043,12 @@ TransactionHandler::TransactionReadiness SurfaceFlinger::transactionReadyBufferC
+                         s.bufferData->acquireFence->getStatus() != Fence::Status::Unsignaled;
+                 if (!fenceSignaled) {
+                     layersWithUnsignaledFences.push_back(layer->id);
+-                    // check fence status
++                    // A TB132FU decoder texture can be read by MDP during
++                    // import, before a GPU fence wait takes effect. Use the
++                    // normal pending transaction path until it is ready.
++                    const auto& buffer = s.bufferData->buffer;
+                     const bool allowLatchUnsignaled =
++                            !(buffer && renderengine::impl::isTb132fuMdpInput(*buffer)) &&
+                             shouldLatchUnsignaled(s, transaction.states.size(),
+                                                   flushState.firstTransaction) &&
+                             layer->isSimpleBufferUpdate(s);
