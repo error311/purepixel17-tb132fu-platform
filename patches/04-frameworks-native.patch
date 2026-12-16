@@ -945,6 +945,50 @@ index d2fc0ff0707546a07a54021d331f080383b9e4cc..0ce4cef9ff80b8c969dc4415c8e76b6f
              REQUIRES(mLock);
  
      const Policy* getCurrentPolicyLocked() const REQUIRES(mLock);
+diff --git a/services/surfaceflinger/Scheduler/VsyncConfiguration.cpp b/services/surfaceflinger/Scheduler/VsyncConfiguration.cpp
+index 31fa05440f2463062012d362e261ac3848fcf267..8ed1b0ba9ead89314245eaedcc6e3504d3865c83 100644
+--- a/services/surfaceflinger/Scheduler/VsyncConfiguration.cpp
++++ b/services/surfaceflinger/Scheduler/VsyncConfiguration.cpp
+@@ -21,6 +21,7 @@
+ #include <optional>
+ #include <string>
+ 
++#include <android-base/properties.h>
+ #include <common/FlagManager.h>
+ #include <cutils/properties.h>
+ #include <log/log.h>
+@@ -308,12 +309,25 @@ VsyncConfigSet WorkDuration::constructOffsets(nsecs_t vsyncDuration) const {
+                               : std::chrono::nanoseconds(duration);
+     };
+ 
+-    const auto sfEarlyDuration = sfDurationFixup(mSfEarlyDuration);
+-    const auto appEarlyDuration = appDurationFixup(mAppEarlyDuration);
+-    const auto sfEarlyGpuDuration = sfDurationFixup(mSfEarlyGpuDuration);
+-    const auto appEarlyGpuDuration = appDurationFixup(mAppEarlyGpuDuration);
+-    const auto sfDuration = sfDurationFixup(mSfDuration);
+-    const auto appDuration = appDurationFixup(mAppDuration);
++    // On the TB132FU, a 60 fps video can leave a second surface alternating
++    // between one and two refreshes per frame. Start composition 2.2 ms earlier
++    // at 120 Hz. Transfer that time from the app budget so the app's VSYNC
++    // phase stays fixed. Leave all other timing profiles and HWC limits alone.
++    static const bool kTb132fu = base::GetProperty("ro.product.vendor.device", "") == "TB132FU";
++    const bool useEarlierComposition =
++            kTb132fu && vsyncDuration == (120_Hz).getPeriodNsecs() &&
++            mHwcMinWorkDuration == 23'000'000 && mSfDuration == 27'600'000 &&
++            mAppDuration == 20'000'000 && mSfEarlyDuration == mSfDuration &&
++            mSfEarlyGpuDuration == mSfDuration && mAppEarlyDuration == mAppDuration &&
++            mAppEarlyGpuDuration == mAppDuration;
++    const auto advance = useEarlierComposition ? 2'200'000ns : 0ns;
++
++    const auto sfEarlyDuration = sfDurationFixup(mSfEarlyDuration) + advance;
++    const auto appEarlyDuration = appDurationFixup(mAppEarlyDuration) - advance;
++    const auto sfEarlyGpuDuration = sfDurationFixup(mSfEarlyGpuDuration) + advance;
++    const auto appEarlyGpuDuration = appDurationFixup(mAppEarlyGpuDuration) - advance;
++    const auto sfDuration = sfDurationFixup(mSfDuration) + advance;
++    const auto appDuration = appDurationFixup(mAppDuration) - advance;
+ 
+     return {
+             .early =
 diff --git a/services/surfaceflinger/SurfaceFlinger.cpp b/services/surfaceflinger/SurfaceFlinger.cpp
 index 9ca23b8cfbbb1aab498a3b035c7054e22839e530..4c66da4362be1a3343fa0fee0ed459551e95a237 100644
 --- a/services/surfaceflinger/SurfaceFlinger.cpp
@@ -1106,3 +1150,63 @@ index 9ca23b8cfbbb1aab498a3b035c7054e22839e530..4c66da4362be1a3343fa0fee0ed45955
                              shouldLatchUnsignaled(s, transaction.states.size(),
                                                    flushState.firstTransaction) &&
                              layer->isSimpleBufferUpdate(s);
+diff --git a/services/surfaceflinger/tests/unittests/VsyncConfigurationTest.cpp b/services/surfaceflinger/tests/unittests/VsyncConfigurationTest.cpp
+index 3589553be0d03793d63fab3e88f6fd2ef4305cd1..37ef256ac838c114dfaf4dc82387aec4e93e5c43 100644
+--- a/services/surfaceflinger/tests/unittests/VsyncConfigurationTest.cpp
++++ b/services/surfaceflinger/tests/unittests/VsyncConfigurationTest.cpp
+@@ -17,6 +17,7 @@
+ #undef LOG_TAG
+ #define LOG_TAG "SchedulerUnittests"
+ 
++#include <android-base/properties.h>
+ #include <gmock/gmock.h>
+ #include <log/log.h>
+ #include <chrono>
+@@ -61,6 +62,47 @@ protected:
+ /* ------------------------------------------------------------------------
+  * Test cases
+  */
++TEST_F(WorkDurationTest, tb132fuKeepsAppPhaseAcrossRefreshRateChanges) {
++    TestableWorkDuration config(60_Hz, 27'600'000, 20'000'000, 27'600'000, 20'000'000,
++                                27'600'000, 20'000'000, 23'000'000);
++    const auto original = config.getCurrentConfigs();
++    EXPECT_EQ(original.late.appWorkDuration, 20ms);
++    EXPECT_EQ(original.late.sfWorkDuration, 27'600'000ns);
++    EXPECT_EQ(original.early, original.late);
++    EXPECT_EQ(original.earlyGpu, original.late);
++
++    const bool tablet = base::GetProperty("ro.product.vendor.device", "") == "TB132FU";
++    config.setRefreshRateFps(120_Hz);
++    const auto fast = config.getCurrentConfigs();
++    EXPECT_EQ(fast.early, fast.late);
++    EXPECT_EQ(fast.earlyGpu, fast.late);
++    EXPECT_EQ(fast.late.sfWorkDuration, tablet ? 29'800'000ns : 27'600'000ns);
++    EXPECT_EQ(fast.late.appWorkDuration, tablet ? 17'800'000ns : 20'000'000ns);
++    EXPECT_EQ(fast.late.appOffset, 2'399'998);
++    EXPECT_EQ(fast.late.sfOffset, tablet ? -4'800'001 : -2'600'001);
++    EXPECT_EQ(fast.hwcMinWorkDuration, 23ms);
++
++    config.setRefreshRateFps(60_Hz);
++    EXPECT_EQ(config.getCurrentConfigs(), original);
++    config.reset();
++    EXPECT_EQ(config.getConfigsForRefreshRate(120_Hz), fast);
++}
++
++TEST_F(WorkDurationTest, tb132fuPreservesOtherTimingProfiles) {
++    TestableWorkDuration differentGpu(120_Hz, 27'600'000, 20'000'000, 27'600'000, 20'000'000,
++                                      27'600'000, 19'000'000, 23'000'000);
++    const auto offsets = differentGpu.getCurrentConfigs();
++    EXPECT_EQ(offsets.late.appWorkDuration, 20ms);
++    EXPECT_EQ(offsets.late.sfWorkDuration, 27'600'000ns);
++    EXPECT_EQ(offsets.earlyGpu.appWorkDuration, 19ms);
++    EXPECT_EQ(offsets.earlyGpu.sfWorkDuration, 27'600'000ns);
++
++    TestableWorkDuration explicitPolicy(120_Hz, 27'600'000, 20'000'000, 27'600'000, 20'000'000,
++                                        27'600'000, 20'000'000, 0);
++    EXPECT_EQ(explicitPolicy.getCurrentConfigs().late, offsets.late);
++    EXPECT_EQ(explicitPolicy.getCurrentConfigs().hwcMinWorkDuration, 0ns);
++}
++
+ TEST_F(WorkDurationTest, getConfigsForRefreshRate_60Hz) {
+     mWorkDuration.setRefreshRateFps(60_Hz);
+     auto currentOffsets = mWorkDuration.getCurrentConfigs();
