@@ -1,3 +1,133 @@
+diff --git a/android/app/jni/com_android_bluetooth_btservice_AdapterService.cpp b/android/app/jni/com_android_bluetooth_btservice_AdapterService.cpp
+index 6fdbdc986311c077f4baede36746cf87706c6ba0..b6c04b9c6ca0facf0bb4878806186e6611070e3f 100644
+--- a/android/app/jni/com_android_bluetooth_btservice_AdapterService.cpp
++++ b/android/app/jni/com_android_bluetooth_btservice_AdapterService.cpp
+@@ -44,6 +44,7 @@
+ #include "com_android_bluetooth.h"
+ #include "hardware/bluetooth.h"
+ #include "hardware/bt_sock.h"
++#include "main/shim/background_reconnect.h"
+ 
+ using bluetooth::Uuid;
+ extern bt_interface_t bluetoothInterface;
+@@ -1788,6 +1789,12 @@ static jboolean allowWakeByHidNative(JNIEnv* /* env */, jobject /* obj */) {
+   return (ret == BT_STATUS_SUCCESS) ? JNI_TRUE : JNI_FALSE;
+ }
+ 
++static jboolean setBackgroundReconnectIdleNative(JNIEnv*, jobject, jboolean idle) {
++  return sBluetoothInterface && bluetooth::shim::TrySetBackgroundReconnectIdle(idle == JNI_TRUE)
++                 ? JNI_TRUE
++                 : JNI_FALSE;
++}
++
+ static jboolean setSuspendStateNative(JNIEnv* /* env */, jobject /* obj */, jboolean suspend) {
+   log::verbose("");
+ 
+@@ -1879,6 +1886,8 @@ static int register_com_android_bluetooth_btservice_AdapterService(JNIEnv* env)
+           {"disconnectAllAclsNative", "()Z", reinterpret_cast<void*>(disconnectAllAclsNative)},
+           {"disconnectAclNative", "([BI)Z", reinterpret_cast<void*>(disconnectAclNative)},
+           {"allowWakeByHidNative", "()Z", reinterpret_cast<void*>(allowWakeByHidNative)},
++          {"setBackgroundReconnectIdleNative", "(Z)Z",
++           reinterpret_cast<void*>(setBackgroundReconnectIdleNative)},
+           {"setSuspendStateNative", "(Z)Z", reinterpret_cast<void*>(setSuspendStateNative)},
+           {"startTakSessionNative", "([B[B)Z", reinterpret_cast<void*>(startTakSessionNative)},
+   };
+diff --git a/android/app/src/com/android/bluetooth/btservice/AdapterNativeInterface.java b/android/app/src/com/android/bluetooth/btservice/AdapterNativeInterface.java
+index 93473b42cd215bd671fe9640ecc3f70fa829f3a9..b4287a489b501b73c09b2c7162642544b1dc6ca6 100644
+--- a/android/app/src/com/android/bluetooth/btservice/AdapterNativeInterface.java
++++ b/android/app/src/com/android/bluetooth/btservice/AdapterNativeInterface.java
+@@ -261,6 +261,10 @@ public class AdapterNativeInterface {
+         return allowWakeByHidNative();
+     }
+ 
++    boolean setBackgroundReconnectIdle(boolean idle) {
++        return setBackgroundReconnectIdleNative(idle);
++    }
++
+     boolean setSuspendState(boolean suspend) {
+         return setSuspendStateNative(suspend);
+     }
+@@ -391,6 +395,8 @@ public class AdapterNativeInterface {
+ 
+     private native boolean allowWakeByHidNative();
+ 
++    private native boolean setBackgroundReconnectIdleNative(boolean idle);
++
+     private native boolean setSuspendStateNative(boolean suspend);
+ 
+     private native boolean startTakSessionNative(@NonNull byte[] address, @NonNull byte[] key);
+diff --git a/android/app/src/com/android/bluetooth/btservice/DisplayListener.kt b/android/app/src/com/android/bluetooth/btservice/DisplayListener.kt
+index f376a9cbfe417c4672eeaca0ef216c2019ca9ee7..b15ba96e79080829fbbcc8665786e3e336ad2b97 100644
+--- a/android/app/src/com/android/bluetooth/btservice/DisplayListener.kt
++++ b/android/app/src/com/android/bluetooth/btservice/DisplayListener.kt
+@@ -16,7 +16,9 @@
+ 
+ package com.android.bluetooth.btservice
+ 
++import android.bluetooth.BluetoothAdapter
+ import android.hardware.display.DisplayManager
++import android.os.Build
+ import android.os.Handler
+ import android.os.Looper
+ import android.os.PowerManager
+@@ -34,24 +36,54 @@ class DisplayListener(
+     private val displayManager = adapterService.getSystemService(DisplayManager::class.java)
+     private val handler = Handler(looper)
+ 
++    // TB132FU can keep an unconnected keyboard in the LE accept list indefinitely.
++    // Separate background timing from AdapterSuspend, which changes active links.
++    private val manageReconnect =
++        Build.DEVICE.equals("tb132fu", ignoreCase = true) && !adapterService.adapterSuspend.isPresent
++    private var idleReconnect = false
++    @Volatile private var closed = false
++    private val stateCallback =
++        AdapterService.BluetoothStateCallback { _, state ->
++            if (state == BluetoothAdapter.STATE_OFF) idleReconnect = false
++            updateReconnect()
++        }
++
+     init {
+         displayManager.registerDisplayListener(this, handler)
++        if (manageReconnect) {
++            adapterService.registerBluetoothStateCallback({ handler.post(it) }, stateCallback)
++        }
+     }
+ 
+     fun close() {
++        closed = true
++        if (manageReconnect) adapterService.unregisterBluetoothStateCallback(stateCallback)
+         displayManager.unregisterDisplayListener(this)
+-        handler.removeMessages(0)
++        handler.removeCallbacksAndMessages(null)
+     }
+ 
+-    override fun onDisplayAdded(displayId: Int) {} // Nothing to do
++    override fun onDisplayAdded(displayId: Int) = updateReconnect()
+ 
+-    override fun onDisplayRemoved(displayId: Int) {} // Nothing to do
++    override fun onDisplayRemoved(displayId: Int) = updateReconnect()
++
++    private fun updateReconnect() {
++        if (!manageReconnect || closed || !adapterService.isNativeAvailable) return
++        val idle =
++            adapterService.state == BluetoothAdapter.STATE_ON &&
++                !powerManager.isInteractive &&
++                !isScreenOn()
++        if (idle == idleReconnect) return
++        if (adapterService.native.setBackgroundReconnectIdle(idle)) {
++            idleReconnect = idle
++        }
++    }
+ 
+     override fun onDisplayChanged(displayId: Int) {
+         val isScreenOn = isScreenOn()
+         val isInteractive = powerManager.isInteractive
+         Log.d(TAG, "Display=$displayId isScreenOn=$isScreenOn isInteractive=$isInteractive")
+ 
++        updateReconnect()
+         if (!Flags.fixScanOrderOnResume()) {
+             updateScanController(isScreenOn)
+             updateAdapterSuspend(isScreenOn)
 diff --git a/system/audio_bluetooth_hw/Android.bp b/system/audio_bluetooth_hw/Android.bp
 index f84fba2cad0bf561183585972cebe68c713e5d3c..0b7329eb1f2932c29da1aee8201a707ffad41f26 100644
 --- a/system/audio_bluetooth_hw/Android.bp
@@ -210,6 +340,256 @@ index 0000000000000000000000000000000000000000..e6f461bcca23a8ac49b29907f0a4429c
 +extern "C" size_t tb132fu_libcpp_hash_memory(const void* data, size_t size) noexcept {
 +    return std::__murmur2_or_cityhash<size_t>()(data, size);
 +}
+diff --git a/system/gd/hci/acl_manager/acl_manager_le_impl.cc b/system/gd/hci/acl_manager/acl_manager_le_impl.cc
+index 3941982d1e95aee1dd92e84ec78fd49bbbd8603f..ab0b6bd6ba0f114f6c60b429a95329c401b43e9b 100644
+--- a/system/gd/hci/acl_manager/acl_manager_le_impl.cc
++++ b/system/gd/hci/acl_manager/acl_manager_le_impl.cc
+@@ -152,6 +152,11 @@ void AclManagerLeImpl::OnLeSuspendInitiatedDisconnect(uint16_t handle, ErrorCode
+   handler_->CallOn(&le_impl_, &le_impl::on_le_disconnect, handle, reason);
+ }
+ 
++bool AclManagerLeImpl::SetBackgroundReconnectIdle(bool idle) {
++  return !handler_->Post(common::BindOnce(&le_impl::set_background_reconnect_idle,
++                                         common::Unretained(&le_impl_), idle));
++}
++
+ void AclManagerLeImpl::SetSystemSuspendState(bool suspended, std::promise<void> promise) {
+   handler_->CallOn(&le_impl_, &le_impl::set_system_suspend_state, suspended, std::move(promise));
+ }
+diff --git a/system/gd/hci/acl_manager/acl_manager_le_impl.h b/system/gd/hci/acl_manager/acl_manager_le_impl.h
+index 2c8bb144efde35f3aea71720f76451c33f8896c5..4124b10ea8b85703d1621c66c0ceac0635b04742 100644
+--- a/system/gd/hci/acl_manager/acl_manager_le_impl.h
++++ b/system/gd/hci/acl_manager/acl_manager_le_impl.h
+@@ -115,6 +115,7 @@ public:
+ 
+   // Virtual ACL disconnect emitted during suspend.
+   void OnLeSuspendInitiatedDisconnect(uint16_t handle, ErrorCode reason) override;
++  bool SetBackgroundReconnectIdle(bool idle);
+   void SetSystemSuspendState(bool suspended, std::promise<void> promise) override;
+ 
+   Address HACK_GetLeAddress(uint16_t connection_handle) override;
+diff --git a/system/gd/hci/acl_manager/acl_manager_le_impl_test.cc b/system/gd/hci/acl_manager/acl_manager_le_impl_test.cc
+index ca3d4ab4c2449c93cb501e7d491696a345e1b9df..9e4fe45170d4d398a143fd8ac330c79f7e5a756a 100644
+--- a/system/gd/hci/acl_manager/acl_manager_le_impl_test.cc
++++ b/system/gd/hci/acl_manager/acl_manager_le_impl_test.cc
+@@ -437,6 +437,53 @@ TEST_F(AclManagerTest, create_connection_with_fast_mode) {
+   ASSERT_EQ(first_connection_status, std::future_status::ready);
+ }
+ 
++TEST_F(AclManagerTest, background_reconnect_keeps_interval_and_restores_window) {
++  const AddressWithType peer(remote, AddressType::PUBLIC_DEVICE_ADDRESS);
++  acl_manager_->CreateLeConnection(peer, false, false);
++  GetConnectionManagementCommand(OpCode::LE_ADD_DEVICE_TO_FILTER_ACCEPT_LIST);
++  test_hci_layer_->IncomingEvent(
++          LeAddDeviceToFilterAcceptListCompleteBuilder::Create(0x01, ErrorCode::SUCCESS));
++  auto check_scan = [this](uint16_t window) {
++    auto packet = GetConnectionManagementCommand(OpCode::LE_CREATE_CONNECTION);
++    auto command = LeCreateConnectionView::Create(
++            LeConnectionManagementCommandView::Create(AclCommandView::Create(packet)));
++    ASSERT_TRUE(command.IsValid());
++    EXPECT_EQ(command.GetLeScanInterval(), kScanIntervalSlow);
++    EXPECT_EQ(command.GetLeScanWindow(), window);
++    test_hci_layer_->IncomingEvent(LeCreateConnectionStatusBuilder::Create(ErrorCode::SUCCESS, 1));
++  };
++  check_scan(kScanWindowSlow);
++  for (bool idle : {true, false}) {
++    ASSERT_TRUE(acl_manager_->SetBackgroundReconnectIdle(idle));
++    ASSERT_TRUE(acl_manager_->SetBackgroundReconnectIdle(idle));
++    GetConnectionManagementCommand(OpCode::LE_CREATE_CONNECTION_CANCEL);
++    test_hci_layer_->IncomingEvent(
++            LeCreateConnectionCancelCompleteBuilder::Create(1, ErrorCode::SUCCESS));
++    test_hci_layer_->IncomingLeMetaEvent(LeConnectionCompleteBuilder::Create(
++            ErrorCode::UNKNOWN_CONNECTION, 0, Role::CENTRAL, AddressType::PUBLIC_DEVICE_ADDRESS,
++            Address::kEmpty, 0, 0, 0, ClockAccuracy::PPM_30));
++    check_scan(idle ? 36 : kScanWindowSlow);
++  }
++  sync_client_handler();
++}
++
++TEST_F(AclManagerTest, idle_display_preserves_direct_connect_timing) {
++  ASSERT_TRUE(acl_manager_->SetBackgroundReconnectIdle(true));
++  acl_manager_->CreateLeConnection(AddressWithType(remote, AddressType::PUBLIC_DEVICE_ADDRESS),
++                                   true, false);
++  GetConnectionManagementCommand(OpCode::LE_ADD_DEVICE_TO_FILTER_ACCEPT_LIST);
++  test_hci_layer_->IncomingEvent(
++          LeAddDeviceToFilterAcceptListCompleteBuilder::Create(1, ErrorCode::SUCCESS));
++  auto packet = GetConnectionManagementCommand(OpCode::LE_CREATE_CONNECTION);
++  auto command = LeCreateConnectionView::Create(
++          LeConnectionManagementCommandView::Create(AclCommandView::Create(packet)));
++  ASSERT_TRUE(command.IsValid());
++  EXPECT_EQ(command.GetLeScanInterval(), kScanIntervalFast);
++  EXPECT_EQ(command.GetLeScanWindow(), kScanWindowFast);
++  test_hci_layer_->IncomingEvent(LeCreateConnectionStatusBuilder::Create(ErrorCode::SUCCESS, 1));
++  sync_client_handler();
++}
++
+ TEST_F(AclManagerTest, create_connection_with_slow_mode) {
+   AddressWithType remote_with_type(remote, AddressType::PUBLIC_DEVICE_ADDRESS);
+   acl_manager_->CreateLeConnection(remote_with_type, false, false);
+diff --git a/system/gd/hci/acl_manager/le_impl.h b/system/gd/hci/acl_manager/le_impl.h
+index a8775d0cc540b85a86fed8eab1860de311c2334a..83826516566fae25e5784c064f899ec8b5f8d905 100644
+--- a/system/gd/hci/acl_manager/le_impl.h
++++ b/system/gd/hci/acl_manager/le_impl.h
+@@ -25,6 +25,7 @@
+ #include <bluetooth/types/uuid.h>
+ #include <com_android_bluetooth_flags.h>
+ 
++#include <algorithm>
+ #include <cstdint>
+ #include <memory>
+ #include <string>
+@@ -482,14 +483,21 @@ public:
+     const bool in_filter_accept_list = is_device_in_accept_list(remote_address);
+ 
+     if (role == hci::Role::CENTRAL) {
+-      set_connectability_state(ConnectabilityState::DISARMED);
++      // A real connection may win the race with a timing change.
++      const bool refresh = std::exchange(background_refresh_pending_, false);
+       if (status == ErrorCode::UNKNOWN_CONNECTION && pause_connection) {
++        // The pause path publishes DISARMED and acknowledges the address
++        // manager itself. Never acknowledge the same pause twice.
+         on_le_connection_canceled_on_pause();
+         return;
+       }
+-      if (status == ErrorCode::UNKNOWN_CONNECTION && arm_on_disarm_) {
++      set_connectability_state(ConnectabilityState::DISARMED);
++      if (status == ErrorCode::UNKNOWN_CONNECTION && (arm_on_disarm_ || refresh)) {
+         arm_on_disarm_ = false;
+-        arm_connectability();
++        if (!refresh || (address_manager_registered && le_client_callbacks_ != nullptr &&
++                         !accept_list.empty())) {
++          arm_connectability();
++        }
+         return;
+       }
+       on_common_le_connection_complete(remote_address);
+@@ -1004,6 +1012,9 @@ public:
+         if (disarmed_while_arming_) {
+           disarmed_while_arming_ = false;
+           disarm_connectability();
++        } else if (status == ErrorCode::SUCCESS) {
++          // A display transition while ARMING must wait for command status.
++          refresh_background_reconnect();
+         }
+     }
+   }
+@@ -1064,7 +1075,17 @@ public:
+               android::sysprop::bluetooth::Core::getLeConnectionScanWindowCodedFast().value_or(
+                       kScanWindowCodedFast);
+     }
+-    // Use specific parameters when in system suspend.
++    // Leave the ordinary interval intact. Reducing the window to the suspend
++    // duty fraction avoids waking the controller twice as often. Never widen
++    // an already shorter vendor window. This is separate from system suspend.
++    if (use_idle_reconnect_window()) {
++      const auto scaled = uint32_t{le_scan_interval} * kScanWindowSystemSuspend /
++                          kScanIntervalSystemSuspend;
++      const auto idle_window = static_cast<uint16_t>(std::max<uint32_t>(4, scaled));
++      le_scan_window = std::min(le_scan_window, idle_window);
++      le_scan_window_2m = le_scan_window;
++      le_scan_window_coded = le_scan_window;
++    }
+     if (system_suspend_) {
+       le_scan_interval = os::GetSystemPropertyUint32(kPropertyConnScanIntervalSystemSuspend,
+                                                      kScanIntervalSystemSuspend);
+@@ -1073,6 +1094,7 @@ public:
+       le_scan_window_2m = le_scan_window;
+       le_scan_window_coded = le_scan_window;
+     }
++    using_idle_reconnect_window_ = use_idle_reconnect_window();
+     is_using_system_suspend_scan_params_ = system_suspend_;
+ 
+     InitiatorFilterPolicy initiator_filter_policy = InitiatorFilterPolicy::USE_FILTER_ACCEPT_LIST;
+@@ -1327,13 +1349,18 @@ public:
+       }
+ 
+       if (already_in_accept_list && (in_accept_list_due_to_direct_connect || !is_direct) &&
+-          is_using_system_suspend_scan_params_ == system_suspend_) {
++          is_using_system_suspend_scan_params_ == system_suspend_ &&
++          using_idle_reconnect_window_ == use_idle_reconnect_window()) {
+         log::info("Device {} already in accept list. Stop here.", address_with_type);
+         return;
+       }
+ 
+       if (is_direct) {
+         direct_connect_add(address_with_type, prefer_relax_mode);
++        if (background_refresh_pending_ && already_in_accept_list && !pause_connection) {
++          // The pending completion will pick up the direct request.
++          return;
++        }
+       }
+     }
+ 
+@@ -1472,7 +1499,7 @@ public:
+       return;
+     }
+     arm_on_resume_ = !connecting_le_.empty();
+-    disarm_connectability();
++    if (!background_refresh_pending_) disarm_connectability();
+   }
+ 
+   void OnResume() override {  // bluetooth::hci::LeAddressManagerCallback
+@@ -1496,6 +1523,20 @@ public:
+       auto status = complete_view.GetStatus();
+       std::string error_code = ErrorCodeText(status);
+       log::warn("Received on_create_connection_cancel_complete with error code {}", error_code);
++      if (background_refresh_pending_) {
++        // Cancellation was refused. Retain the accepted operation until its
++        // completion. Do not rearm it or acknowledge a competing address pause.
++        background_refresh_pending_ = false;
++        set_connectability_state(ConnectabilityState::ARMED);
++        if (pause_connection) {
++          disarm_connectability();
++        } else if (!direct_connections_.empty()) {
++          // A direct request arrived during cancellation. Let its normal
++          // fast-connect path take priority, without retrying display policy.
++          refresh_connection_parameters();
++        }
++        return;
++      }
+       if (pause_connection) {
+         log::warn("AckPause");
+         le_address_manager_->AckPause(this);
+@@ -1526,6 +1567,29 @@ public:
+     }
+   }
+ 
++  bool use_idle_reconnect_window() const {
++    return background_reconnect_idle_ && !system_suspend_ && direct_connections_.empty();
++  }
++
++  void refresh_background_reconnect() {
++    if (system_suspend_ || !direct_connections_.empty() || pause_connection ||
++        !address_manager_registered || le_client_callbacks_ == nullptr || accept_list.empty() ||
++        connectability_state_ != ConnectabilityState::ARMED ||
++        using_idle_reconnect_window_ == use_idle_reconnect_window()) {
++      return;
++    }
++    // Reuse the normal cancel/completion sequence. Do not start discovery or
++    // add a device. A later arm always uses the latest display state.
++    background_refresh_pending_ = true;
++    disarm_connectability();
++  }
++
++  void set_background_reconnect_idle(bool idle) {
++    if (background_reconnect_idle_ == idle) return;
++    background_reconnect_idle_ = idle;
++    refresh_background_reconnect();
++  }
++
+   void refresh_connection_parameters() {
+     if (accept_list.empty()) {
+       return;
+@@ -1600,6 +1664,9 @@ public:
+   bool disarmed_while_arming_ = false;
+   bool system_suspend_ = false;
+   bool is_using_system_suspend_scan_params_ = false;
++  bool using_idle_reconnect_window_ = false;
++  bool background_reconnect_idle_ = false;
++  bool background_refresh_pending_ = false;
+   ConnectabilityState connectability_state_{ConnectabilityState::DISARMED};
+ };
+ 
 diff --git a/system/gd/hci/hci_layer.cc b/system/gd/hci/hci_layer.cc
 index 039b8310c36970328b2b6263ec70fcc7ed48e882..f4b4a9fb1c6613ca77165b1650f77fd6ff11852c 100644
 --- a/system/gd/hci/hci_layer.cc
@@ -268,3 +648,72 @@ index 84b8e60188324e1fdf69ac01486f1a0211977660..8c1807fc3a7087240a3e456c3c671b3c
 +
  }  // namespace hci
  }  // namespace bluetooth
+diff --git a/system/main/shim/background_reconnect.h b/system/main/shim/background_reconnect.h
+new file mode 100644
+index 0000000000000000000000000000000000000000..92fe2f0bacdf1be7b1b4cf425fc72e02454ba156
+--- /dev/null
++++ b/system/main/shim/background_reconnect.h
+@@ -0,0 +1,10 @@
++// SPDX-License-Identifier: Apache-2.0
++
++#pragma once
++
++namespace bluetooth::shim {
++
++// True means the current stack accepted the update on its handler.
++bool TrySetBackgroundReconnectIdle(bool idle);
++
++}  // namespace bluetooth::shim
+diff --git a/system/main/shim/stack_impl.cc b/system/main/shim/stack_impl.cc
+index de90a1bb4bc3d107528783ac91c28261439614f3..34fba212ac066032027c4cbfeb6cd15eb62344a6 100644
+--- a/system/main/shim/stack_impl.cc
++++ b/system/main/shim/stack_impl.cc
+@@ -28,10 +28,12 @@
+ #include <atomic>
+ #include <chrono>
+ #include <future>
++#include <mutex>
+ #include <queue>
+ #include <string>
+ 
+ #include "common/stop_watch.h"
++#include "main/shim/background_reconnect.h"
+ #include "main/shim/hci_layer.h"
+ #include "main/shim/le_advertising_manager.h"
+ #include "main/shim/le_scanning_manager.h"
+@@ -73,6 +75,18 @@ StackImpl::Modules::Modules(os::Handler* handler, bluetooth::storage::StorageMod
+ 
+ static std::atomic<Stack*> stack_ptr{nullptr};
+ 
++namespace {
++// Never carry a display callback across stack teardown. Only post work while
++// holding this lock. ClearAndWaitUntilStopped retires it before modules_.reset().
++std::mutex reconnect_mutex;
++hci::acl_manager::AclManagerLeImpl* reconnect_manager = nullptr;
++}  // namespace
++
++bool TrySetBackgroundReconnectIdle(bool idle) {
++  std::lock_guard lock(reconnect_mutex);
++  return reconnect_manager && reconnect_manager->SetBackgroundReconnectIdle(idle);
++}
++
+ StackImpl::StackImpl() {
+   {
+     std::lock_guard<std::recursive_mutex> lock(mutex_);
+@@ -103,10 +117,16 @@ StackImpl::StackImpl() {
+ #ifndef TARGET_FLOSS
+     bluetooth::shim::init_distance_measurement_manager(&modules_->distance_measurement_manager_);
+ #endif
++    std::lock_guard reconnect_lock(reconnect_mutex);
++    reconnect_manager = &modules_->acl_manager_;
+   }
+ }
+ 
+ StackImpl::~StackImpl() {
++  {
++    std::lock_guard lock(reconnect_mutex);
++    if (reconnect_manager == &modules_->acl_manager_) reconnect_manager = nullptr;
++  }
+   std::lock_guard<std::recursive_mutex> lock(mutex_);
+   bluetooth::shim::hci_on_shutting_down();
+ 
