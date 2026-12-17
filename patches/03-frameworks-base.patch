@@ -4798,10 +4798,10 @@ index bec5e92eb4d3aec90f73abc99227c48b7c818144..c4b947867a1e43a593f1ea7dd14f7f8e
      private static class DismissWithActionRequest {
 diff --git a/packages/SystemUI/src/com/android/systemui/stylus/Tb132fuPenChargerStartable.kt b/packages/SystemUI/src/com/android/systemui/stylus/Tb132fuPenChargerStartable.kt
 new file mode 100644
-index 0000000000000000000000000000000000000000..81082b5407965ac93f6194a822115e04a47d7b12
+index 0000000000000000000000000000000000000000..156ecfe381f31831ba2d976e4aa7e9a05bcf5fe5
 --- /dev/null
 +++ b/packages/SystemUI/src/com/android/systemui/stylus/Tb132fuPenChargerStartable.kt
-@@ -0,0 +1,300 @@
+@@ -0,0 +1,302 @@
 +/*
 + * Copyright (C) 2026 The Android Open Source Project
 + *
@@ -4956,7 +4956,9 @@ index 0000000000000000000000000000000000000000..81082b5407965ac93f6194a822115e04
 +            } else {
 +                context.getString(R.string.tb132fu_pen_disconnected)
 +            }
-+        chipbarCoordinator.displayView(
++        // The charger can report a new state while a docked pen is topping up.
++        // Keep reporting battery state without turning on a sleeping display.
++        chipbarCoordinator.displayViewIfInteractive(
 +            ChipbarInfo(
 +                startIcon =
 +                    TintedIcon(
@@ -4978,7 +4980,7 @@ index 0000000000000000000000000000000000000000..81082b5407965ac93f6194a822115e04
 +                textColor = com.android.systemui.dynamiccolors.R.color.materialColorOnSurface,
 +            )
 +        )
-+        Log.i(TAG, "Displayed magnetic pen chip; attached=$attached level=$level")
++        Log.d(TAG, "Requested pen status chip attached=$attached level=$level")
 +    }
 +
 +    private fun persistPenState(attached: Boolean, level: Int) {
@@ -5102,6 +5104,75 @@ index 0000000000000000000000000000000000000000..81082b5407965ac93f6194a822115e04
 +        private const val BATTERY_RETRY_DELAY_MS = 600L
 +    }
 +}
+diff --git a/packages/SystemUI/src/com/android/systemui/temporarydisplay/TemporaryViewDisplayController.kt b/packages/SystemUI/src/com/android/systemui/temporarydisplay/TemporaryViewDisplayController.kt
+index fcbca379e1d52a7fb8becfbc7b9fb8af0236becd..77e385ca2600d7f83476aa85511ec83d9f5c4f4c 100644
+--- a/packages/SystemUI/src/com/android/systemui/temporarydisplay/TemporaryViewDisplayController.kt
++++ b/packages/SystemUI/src/com/android/systemui/temporarydisplay/TemporaryViewDisplayController.kt
+@@ -138,8 +138,19 @@ abstract class TemporaryViewDisplayController<T : TemporaryViewInfo, U : Tempora
+      * This method handles inflating and attaching the view, then delegates to [updateView] to
+      * display the correct information in the view.
+      */
+-    @Synchronized
+     fun displayView(newInfo: T) {
++        requestDisplay(newInfo, interactiveOnly = false)
++    }
++
++    /** Show a passive status update without waking the display or extending its timeout. */
++    fun displayViewIfInteractive(newInfo: T) {
++        requestDisplay(newInfo, interactiveOnly = true)
++    }
++
++    @Synchronized
++    private fun requestDisplay(newInfo: T, interactiveOnly: Boolean) {
++        if (interactiveOnly && !powerManager.isInteractive) return
++
+         val timeout = accessibilityManager.getRecommendedTimeoutMillis(
+             newInfo.timeoutMs,
+             // Not all views have controls so FLAG_CONTENT_CONTROLS might be superfluous, but
+@@ -165,6 +176,7 @@ abstract class TemporaryViewDisplayController<T : TemporaryViewInfo, U : Tempora
+ 
+         val newDisplayInfo = DisplayInfo(
+             info = newInfo,
++            interactiveOnly = interactiveOnly,
+             timeExpirationMillis = timeExpirationMillis,
+             // Null values will be updated to non-null if/when this view actually gets displayed
+             view = null,
+@@ -207,7 +219,9 @@ abstract class TemporaryViewDisplayController<T : TemporaryViewInfo, U : Tempora
+     private fun showNewView(newDisplayInfo: DisplayInfo, timeout: Int) {
+         logger.logViewAddition(newDisplayInfo.info)
+         tempViewUiEventLogger.logViewAdded(newDisplayInfo.info.instanceId)
+-        createAndAcquireWakeLock(newDisplayInfo)
++        // Never acquire a wake lock for a passive update, even if sleep starts
++        // between admission and display or the view was previously hidden.
++        if (!newDisplayInfo.interactiveOnly) createAndAcquireWakeLock(newDisplayInfo)
+         updateTimeout(newDisplayInfo, timeout)
+         inflateAndUpdateView(newDisplayInfo)
+     }
+@@ -358,6 +372,10 @@ abstract class TemporaryViewDisplayController<T : TemporaryViewInfo, U : Tempora
+         // Prune anything that's already timed out before determining if we should re-display a
+         // different chipbar.
+         removeTimedOutViews()
++        // The display can go to sleep while another view has priority.
++        activeViews.filter { it.interactiveOnly && !powerManager.isInteractive }.forEach {
++            removeView(it.info.id, REMOVAL_REASON_SCREEN_OFF)
++        }
+         val newViewToDisplay = getCurrentDisplayInfo()
+ 
+         if (newViewToDisplay != null) {
+@@ -501,9 +519,13 @@ abstract class TemporaryViewDisplayController<T : TemporaryViewInfo, U : Tempora
+          * Null if this info isn't currently being displayed.
+          */
+         var cancelViewTimeout: Runnable?,
++
++        /** Passive updates are only useful while the user is interacting. */
++        val interactiveOnly: Boolean = false,
+     )
+ }
+ 
++private const val REMOVAL_REASON_SCREEN_OFF = "SCREEN_OFF"
+ private const val REMOVAL_REASON_TIMEOUT = "TIMEOUT"
+ private const val REMOVAL_REASON_TIME_EXPIRED = "TIMEOUT_EXPIRED_BEFORE_REDISPLAY"
+ private const val MIN_REQUIRED_TIME_FOR_REDISPLAY = 1000
 diff --git a/packages/SystemUI/src/com/android/systemui/temporarydisplay/chipbar/ChipbarCoordinator.kt b/packages/SystemUI/src/com/android/systemui/temporarydisplay/chipbar/ChipbarCoordinator.kt
 index e7c780022e645fb47092c5bfc646b732443de14a..edb3cccc15ec51a4099b77ced9f9518a8cac61d8 100644
 --- a/packages/SystemUI/src/com/android/systemui/temporarydisplay/chipbar/ChipbarCoordinator.kt
@@ -5505,6 +5576,57 @@ index ee83125daa1f44e535050cb52eda17e2a301a614..ab531ae20bf17ec85027b70772cd4c5f
      }
  
      @Test
+diff --git a/packages/SystemUI/tests/src/com/android/systemui/temporarydisplay/TemporaryViewDisplayControllerTest.kt b/packages/SystemUI/tests/src/com/android/systemui/temporarydisplay/TemporaryViewDisplayControllerTest.kt
+index bb6ba46f1a0bf458717d380c8a49ba8a2b630468..8c453b19138a666243cc8eb46d41ec3c8d7996c0 100644
+--- a/packages/SystemUI/tests/src/com/android/systemui/temporarydisplay/TemporaryViewDisplayControllerTest.kt
++++ b/packages/SystemUI/tests/src/com/android/systemui/temporarydisplay/TemporaryViewDisplayControllerTest.kt
+@@ -142,6 +142,46 @@ class TemporaryViewDisplayControllerTest : SysuiTestCase() {
+                 .isEqualTo(TemporaryViewUiEvent.TEMPORARY_VIEW_ADDED.id)
+     }
+ 
++    @Test
++    fun passiveUpdate_whenAsleep_isNotShownOrQueued() {
++        whenever(powerManager.isInteractive).thenReturn(false)
++
++        underTest.displayViewIfInteractive(getState())
++
++        assertThat(underTest.activeViews).isEmpty()
++        assertThat(fakeWakeLock.isHeld).isFalse()
++        verify(windowManager, never()).addView(any(), any())
++    }
++
++    @Test
++    fun passiveUpdate_whenInteractive_showsWithoutWakeLockAndExpires() {
++        whenever(powerManager.isInteractive).thenReturn(true)
++        underTest.displayViewIfInteractive(getState())
++        verify(windowManager).addView(any(), any())
++        assertThat(fakeWakeLock.isHeld).isFalse()
++
++        fakeClock.advanceTime(TIMEOUT_MS + 1)
++
++        assertThat(underTest.activeViews).isEmpty()
++        assertThat(fakeWakeLock.isHeld).isFalse()
++    }
++
++    @Test
++    fun passiveUpdate_deferredUntilSleep_isDiscarded() {
++        whenever(powerManager.isInteractive).thenReturn(true)
++        underTest.displayView(getState().copy(id = "urgent", priority = ViewPriority.CRITICAL))
++        underTest.displayViewIfInteractive(getState())
++        assertThat(underTest.activeViews).hasSize(2)
++        assertThat(fakeWakeLock.isHeld).isTrue()
++
++        whenever(powerManager.isInteractive).thenReturn(false)
++        underTest.removeView("urgent", "done")
++
++        assertThat(underTest.activeViews).isEmpty()
++        verify(windowManager).addView(any(), any())
++        assertThat(fakeWakeLock.isHeld).isFalse()
++    }
++
+     @Test
+     fun displayView_wakeLockAcquired() {
+         underTest.displayView(getState())
 diff --git a/packages/SystemUI/tests/src/com/android/systemui/temporarydisplay/chipbar/ChipbarCoordinatorTest.kt b/packages/SystemUI/tests/src/com/android/systemui/temporarydisplay/chipbar/ChipbarCoordinatorTest.kt
 index e272046f711f0beb89dc143ce915ebe555aca332..51c2ff48e356044167cd33a60d3fdd953b7fc9f6 100644
 --- a/packages/SystemUI/tests/src/com/android/systemui/temporarydisplay/chipbar/ChipbarCoordinatorTest.kt
