@@ -1,3 +1,15 @@
+diff --git a/aconfig/cp4a/com.android.bluetooth.flags/sync_batch_scan_with_address_manager_flag_values.textproto b/aconfig/cp4a/com.android.bluetooth.flags/sync_batch_scan_with_address_manager_flag_values.textproto
+new file mode 100644
+index 0000000000000000000000000000000000000000..5878803317353dab2f8a90032988ca088b4c6644
+--- /dev/null
++++ b/aconfig/cp4a/com.android.bluetooth.flags/sync_batch_scan_with_address_manager_flag_values.textproto
+@@ -0,0 +1,6 @@
++flag_value {
++  package: "com.android.bluetooth.flags"
++  name: "sync_batch_scan_with_address_manager"
++  state: ENABLED
++  permission: READ_ONLY
++}
 diff --git a/flag_values/cp4a/RELEASE_PLATFORM_SECURITY_PATCH.textproto b/flag_values/cp4a/RELEASE_PLATFORM_SECURITY_PATCH.textproto
 index 6dbcb931d841243dd531481c202fa2af932fa208..801d269ec7f475c4413ae293f07e11f3dbe3a168 100644
 --- a/flag_values/cp4a/RELEASE_PLATFORM_SECURITY_PATCH.textproto

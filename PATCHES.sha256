@@ -1,4 +1,4 @@
-6c634a0fc325184ca067de99a36f7e0bd54f5a9000b247991028e25e938d923f  patches/01-build-release.patch
+e1aab218dbdce7fc8cc5464424df60f3f98fdbcfba876d791e19047ff839793a  patches/01-build-release.patch
 48cb46aafb7aec3367920041425f8f678275d94706d924a7e4f9669caa26f465  patches/02-build-soong.patch
 96a2ad26e7e67ffda64cc28ac82924085c4f9db9360f715477b2e34b7118598b  patches/03-frameworks-base.patch
 87599ad6465efa84c0ed8d36a5faead3e8ec6ecc60571253780f6d44ca05a1a9  patches/04-frameworks-native.patch
