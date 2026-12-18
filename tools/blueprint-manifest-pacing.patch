@@ -1,0 +1,284 @@
+diff --git a/bootstrap/command.go b/bootstrap/command.go
+index a62f894bbbb9da36707b16b7f1b5004e01e3ad74..1879bbf176bde0045d407dc719e8b270fc31ddc5 100644
+--- a/bootstrap/command.go
++++ b/bootstrap/command.go
+@@ -211,7 +211,7 @@ func RunBlueprint(args Args, stopBefore StopBefore, ctx *blueprint.Context, conf
+ 			return nil, fmt.Errorf("error opening Ninja file: %s", err)
+ 		}
+ 		defer f.Close()
+-		buf = bufio.NewWriterSize(f, 16*1024*1024)
++		buf = blueprint.NewNinjaFileBuffer(args.OutFile, f)
+ 		out = buf
+ 	}
+ 
+diff --git a/context.go b/context.go
+index 5d33416ef9c86b2e2e53a68c921caba4546054eb..f94e29a8f8098a96575004f52fdd07cf509cf756 100644
+--- a/context.go
++++ b/context.go
+@@ -15,7 +15,6 @@
+ package blueprint
+ 
+ import (
+-	"bufio"
+ 	"bytes"
+ 	"cmp"
+ 	"context"
+@@ -6023,7 +6022,7 @@ func (c *Context) writeAllModuleActions(nw *ninjaWriter, shardNinja bool, ninjaF
+ 						errorCh <- err
+ 					}
+ 				}()
+-				buf := bufio.NewWriterSize(f, 16*1024*1024)
++				buf := NewNinjaFileBuffer(ninjaFileName, f)
+ 				defer func() {
+ 					err := buf.Flush()
+ 					if err != nil {
+diff --git a/ninja_writer.go b/ninja_writer.go
+index 07acdce0d061f4b31070fc7e9bcc61e576f3df5e..0b22d6f52aa8821ca9fe8d42441b0532ba5112c3 100644
+--- a/ninja_writer.go
++++ b/ninja_writer.go
+@@ -15,7 +15,10 @@
+ package blueprint
+ 
+ import (
++	"bufio"
++	"errors"
+ 	"io"
++	"path/filepath"
+ 	"strings"
+ 	"unicode"
+ )
+@@ -28,6 +31,56 @@ const (
+ 
+ var indentString = strings.Repeat(" ", indentWidth*maxIndentDepth)
+ 
++const ninjaBufferSize = 16 << 20
++
++// The TB132FU manifest and its ten shards share one budget. Keep formatting
++// parallel, but let at most two buffers reach the SSD before sync completes.
++var tb132fuWrites = make(chan struct{}, 2)
++
++type pacedNinjaWriter struct {
++	file io.Writer
++}
++
++func (w pacedNinjaWriter) writeChunk(p []byte) (int, error) {
++	syncer, ok := w.file.(interface{ Sync() error })
++	if !ok {
++		return 0, errors.ErrUnsupported
++	}
++	tb132fuWrites <- struct{}{}
++	defer func() { <-tb132fuWrites }()
++	n, err := w.file.Write(p)
++	if err != nil {
++		return n, err
++	}
++	if n != len(p) {
++		return n, io.ErrShortWrite
++	}
++	return n, syncer.Sync()
++}
++
++func (w pacedNinjaWriter) Write(p []byte) (int, error) {
++	// bufio can pass large, unbuffered module statements straight through.
++	total := 0
++	for len(p) > 0 {
++		n, err := w.writeChunk(p[:min(len(p), ninjaBufferSize)])
++		total += n
++		if err != nil {
++			return total, err
++		}
++		p = p[n:]
++	}
++	return total, nil
++}
++
++// NewNinjaFileBuffer takes the parent manifest name, including for shards.
++// Other products and the bootstrap manifest retain their usual buffered I/O.
++func NewNinjaFileBuffer(manifest string, dst io.Writer) *bufio.Writer {
++	if filepath.Base(manifest) == "build.aosp_tb132fu.ninja" {
++		dst = pacedNinjaWriter{file: dst}
++	}
++	return bufio.NewWriterSize(dst, ninjaBufferSize)
++}
++
+ type StringWriterWriter interface {
+ 	io.StringWriter
+ 	io.Writer
+diff --git a/ninja_writer_test.go b/ninja_writer_test.go
+index f558617a9076444707a0641fa3b7771e652310e5..7f8dddbe3e77fa48245108fa38f4e02e962f4617 100644
+--- a/ninja_writer_test.go
++++ b/ninja_writer_test.go
+@@ -16,10 +16,154 @@ package blueprint
+ 
+ import (
+ 	"bytes"
++	"errors"
++	"io"
++	"os"
++	"path/filepath"
++	"slices"
+ 	"strings"
+ 	"testing"
++	"time"
++
++	"github.com/google/blueprint/pathtools"
+ )
+ 
++type testNinjaSink struct {
++	write func([]byte) (int, error)
++	sync  func() error
++}
++
++func (s testNinjaSink) Write(p []byte) (int, error) { return s.write(p) }
++func (s testNinjaSink) Sync() error                 { return s.sync() }
++
++func TestNinjaPacingScope(t *testing.T) {
++	for _, tc := range []struct {
++		path string
++		want int
++	}{
++		{"out/soong/build.aosp_tb132fu.ninja", 1},
++		{"out-userdebug/soong/build.aosp_tb132fu.ninja", 1},
++		{"out/soong/bootstrap.ninja", 0},
++		{"out/soong/build.aosp_other.ninja", 0},
++		{"out/soong/build.aosp_tb132fu.ninja.d", 0},
++	} {
++		var got bytes.Buffer
++		syncs := 0
++		b := NewNinjaFileBuffer(tc.path, testNinjaSink{got.Write, func() error { syncs++; return nil }})
++		_, err := b.WriteString("build test: phony\n")
++		if err != nil || b.Flush() != nil || got.String() != "build test: phony\n" || syncs != tc.want {
++			t.Fatalf("%s: output %q, syncs %d, err %v", tc.path, got.Bytes(), syncs, err)
++		}
++	}
++}
++
++func TestNinjaPacingLargeStatement(t *testing.T) {
++	var sizes []int
++	synced := 0
++	b := NewNinjaFileBuffer("build.aosp_tb132fu.ninja", testNinjaSink{
++		func(p []byte) (int, error) {
++			if len(sizes) != synced {
++				t.Fatal("issuing next write before sync")
++			}
++			sizes = append(sizes, len(p))
++			return len(p), nil
++		},
++		func() error { synced++; return nil },
++	})
++	data := make([]byte, ninjaBufferSize+37)
++	if n, err := b.Write(data); n != len(data) || err != nil {
++		t.Fatalf("write: %d, %v", n, err)
++	}
++	if err := b.Flush(); err != nil || synced != 2 || !slices.Equal(sizes, []int{ninjaBufferSize, 37}) {
++		t.Fatalf("sizes %v, synced %d, err %v", sizes, synced, err)
++	}
++}
++
++func TestNinjaPacingBackpressure(t *testing.T) {
++	entered := make(chan struct{}, 10)
++	release := make(chan struct{})
++	done := make(chan error, 10)
++	sink := testNinjaSink{
++		func(p []byte) (int, error) { entered <- struct{}{}; return len(p), nil },
++		func() error { <-release; return nil },
++	}
++	for range 10 {
++		go func() {
++			_, err := (pacedNinjaWriter{file: sink}).Write([]byte("test"))
++			done <- err
++		}()
++	}
++	for range 2 {
++		select {
++		case <-entered:
++		case <-time.After(5 * time.Second):
++			close(release)
++			t.Fatal("two concurrent writers did not start")
++		}
++	}
++	if len(tb132fuWrites) != 2 || cap(tb132fuWrites) != 2 || len(entered) != 0 {
++		t.Error("a write slot was not held through sync")
++	}
++	close(release)
++	for range 10 {
++		select {
++		case err := <-done:
++			if err != nil {
++				t.Fatal(err)
++			}
++		case <-time.After(5 * time.Second):
++			t.Fatal("lost write slot")
++		}
++	}
++	if len(entered) != 8 || len(tb132fuWrites) != 0 {
++		t.Fatal("some writes did not complete")
++	}
++}
++
++func TestNinjaPacingErrors(t *testing.T) {
++	failed := errors.New("simulated I/O error")
++	for _, tc := range []struct {
++		name string
++		dst  io.Writer
++		want error
++	}{
++		{"write", testNinjaSink{func([]byte) (int, error) { return 0, failed }, nil}, failed},
++		{"short", testNinjaSink{func([]byte) (int, error) { return 1, nil }, nil}, io.ErrShortWrite},
++		{"sync", testNinjaSink{io.Discard.Write, func() error { return failed }}, failed},
++		{"unsupported", io.Discard, errors.ErrUnsupported},
++	} {
++		b := NewNinjaFileBuffer("build.aosp_tb132fu.ninja", tc.dst)
++		if _, err := b.WriteString("build file"); err != nil {
++			t.Fatal(err)
++		}
++		if err := b.Flush(); !errors.Is(err, tc.want) || len(tb132fuWrites) != 0 {
++			t.Fatalf("%s: flush error %v, held slots %d", tc.name, err, len(tb132fuWrites))
++		}
++	}
++}
++
++func TestNinjaPacingTruncate(t *testing.T) {
++	dir := t.TempDir()
++	fs := pathtools.NewOsFs(dir)
++	const name = "build.aosp_tb132fu.ninja"
++	path := GetNinjaShardFiles(name)[0]
++	for _, data := range []string{"build test: phony\n", "short", ""} {
++		f, err := pathtools.OpenWithTruncateOnClose(fs, path)
++		if err != nil {
++			t.Fatal(err)
++		}
++		b := NewNinjaFileBuffer(name, f)
++		_, werr := b.WriteString(data)
++		if err := errors.Join(werr, b.Flush(), f.Close()); err != nil {
++			t.Fatal(err)
++		}
++		got, err := os.ReadFile(filepath.Join(dir, path))
++		if err != nil || string(got) != data {
++			t.Fatalf("read %q, %v, want %q", got, err, data)
++		}
++	}
++}
++
+ func ck(err error) {
+ 	if err != nil {
+ 		panic(err)
+diff --git a/pathtools/truncate_on_close.go b/pathtools/truncate_on_close.go
+index 274c12634887b12d213b2db8fbd021535fbd2c4a..1159bb81fd114bec89c1391a5c0e35ff579f7120 100644
+--- a/pathtools/truncate_on_close.go
++++ b/pathtools/truncate_on_close.go
+@@ -45,6 +45,14 @@ func (t *truncateOnCloseWrapper) Write(p []byte) (int, error) {
+ 	return n, err
+ }
+ 
++// Sync forwards a writeback barrier without truncating or closing the shard.
++func (t *truncateOnCloseWrapper) Sync() error {
++	if f, ok := t.w.(interface{ Sync() error }); ok {
++		return f.Sync()
++	}
++	return errors.ErrUnsupported
++}
++
+ func (t *truncateOnCloseWrapper) Close() error {
+ 	err := t.w.Truncate(int64(t.count))
+ 	err2 := t.w.Close()
