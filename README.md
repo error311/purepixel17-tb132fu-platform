@@ -1,17 +1,17 @@
-# Pure Pixel 17.2 R13 Android platform integration
+# Pure Pixel 17.2 R14 Android platform integration
 
 Source-only Android 17.2 QPR2 platform patches for the Lenovo Tab P11 Pro Gen 2
-(TB132FU). R13 uses the Android 17.2 QPR2 platform base and the December 1, 2026
-platform security level. About tablet reports the shared Linux 6.12.119 K7 kernel.
+(TB132FU). R14 uses the Android 17.2 QPR2 platform base and the December 1, 2026
+platform security level. About tablet reports the shared Linux 6.12.119 K8 kernel.
 
-- [R13 Android device tree](https://github.com/error311/android_device_lenovo_tb132fu/tree/purepixel17-r13-k7)
-- [Linux 6.12.119 K7 source](https://github.com/error311/tb132fu-kernel/tree/purepixel17-r13-k7)
+- [R14 Android device tree](https://github.com/error311/android_device_lenovo_tb132fu/tree/purepixel17-r14-k8)
+- [Linux 6.12.119 K8 source](https://github.com/error311/tb132fu-kernel/tree/purepixel17-r14-k8)
 - [Pure Pixel 17 R7 platform branch](https://github.com/error311/purepixel17-tb132fu-platform/tree/purepixel17-tb132fu-r7)
 - [Pure Pixel 17 R6 platform branch](https://github.com/error311/purepixel17-tb132fu-platform/tree/purepixel17-tb132fu-r6)
 
-R13 includes changes to print preview, picture-in-picture and video rendering.
-Settings adds touch vibration length, display color management, separate
-Vibrant intensity controls for SDR and HDR, and Dolby Atmos profiles.
+R14 adjusts composition timing for 120 Hz scrolling with a video in
+picture-in-picture. Bluetooth coordinates background scans with address
+changes. Precision Pen 3 notifications respect the sleeping display.
 The stock vendor partition retains its December 5, 2024 security patch level.
 
 ## Apply the patch set
@@ -20,7 +20,7 @@ Start with a clean AOSP Android 17.2 QPR2 checkout
 at the android-17.0.0_r2 manifest tag. Place
 `manifest/tb132fu-platform-bases.xml` in the checkout's `.repo/local_manifests/`
 directory and sync the projects listed in `PROJECTS.tsv`. Once they are at the
-recorded base revisions, run:
+recorded base revisions, run the patch helper.
 
 ```sh
 ./apply-patches.sh /path/to/aosp
@@ -30,6 +30,15 @@ The helper verifies the input revisions, patch checksums, and expected output
 tree for each project. Bring the Android device tree into the checkout and
 supply any separately obtained vendor and Google dependencies for your own
 build. Repository checksums and expected trees are source provenance.
+
+## Optional host change
+
+The R14 build host also used [a Blueprint patch](tools/blueprint-manifest-pacing.patch)
+to limit concurrent writes of the large TB132FU Ninja manifests. Apply this
+patch separately in `build/blueprint` at AOSP revision
+`28f71a0a1ed9a49ae3d8a769f62c6dd8851d1013` if you want the same host
+behavior. It leaves the number of shards and the generated build actions
+unchanged.
 
 ## OTA migration
 
@@ -41,6 +50,6 @@ fixed Updater and use the `tb132fu-v2.json` release feed.
 
 `tools/generate-ota-feed.sh` renders updater feed data from an audited
 OTA and a supplied HTTPS download URL. It recognizes the classic recovery
-packages for Pure Pixel R7 through R13. `tools/tb132fu-k1-ota-assertions.py`
+packages for Pure Pixel R7 through R14. `tools/tb132fu-k1-ota-assertions.py`
 supplies and checks classic recovery device admission for the unlocked slot-A
 K1 OTA. These host tools operate on local inputs.
