@@ -352,7 +352,7 @@ index 1cfa4d1871f4b4bd968401773d9b6a900a634444..f4ac9ffaa421af3a81a449f4b5e2a745
      <uses-permission android:name="android.permission.ACCESS_CACHE_FILESYSTEM" />
      <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
 diff --git a/app/src/main/java/org/lineageos/updater/UpdateImporter.java b/app/src/main/java/org/lineageos/updater/UpdateImporter.java
-index f63194c48c7433d50f8369c1c3de31c63790ea8f..774f46870c3c2ceff9ec132b872f88c561ab076e 100644
+index f63194c48c7433d50f8369c1c3de31c63790ea8f..f2f7cae014984eade3136988b6bcfbc905eb1654 100644
 --- a/app/src/main/java/org/lineageos/updater/UpdateImporter.java
 +++ b/app/src/main/java/org/lineageos/updater/UpdateImporter.java
 @@ -15,13 +15,17 @@ import android.util.Log;
@@ -423,7 +423,7 @@ index f63194c48c7433d50f8369c1c3de31c63790ea8f..774f46870c3c2ceff9ec132b872f88c5
              }
          });
          workingThread.start();
-@@ -89,36 +88,46 @@ public class UpdateImporter {
+@@ -89,43 +88,57 @@ public class UpdateImporter {
      }
  
      @SuppressLint("SetWorldReadable")
@@ -497,7 +497,18 @@ index f63194c48c7433d50f8369c1c3de31c63790ea8f..774f46870c3c2ceff9ec132b872f88c5
      }
  
      private Update buildLocalUpdate(File file) throws IOException {
-@@ -136,25 +145,6 @@ public class UpdateImporter {
+         final OtaMetadataParser metadata = new OtaMetadataParser(file);
++        if (metadata.isABUpdate()) {
++            throw new IOException("A BLOCK recovery update is required");
++        }
+         final String name = activity.getString(R.string.local_update_name);
+         return new Update.Builder()
+             .setName(name)
++            .setType(metadata.isIncremental() ? Update.LOCAL_INCREMENTAL : null)
+             .setFile(file)
+             .setFileSize(file.length())
+             .setTimestamp(metadata.getTimestamp())
+@@ -136,25 +149,6 @@ public class UpdateImporter {
              .build();
      }
  
@@ -616,7 +627,7 @@ index b012b2d484af664f237416626c2d0fadd1a61d9a..4708111a0cf8651854e02bad94bc84fe
  
      private void installationDone(boolean needsReboot) {
 diff --git a/app/src/main/java/org/lineageos/updater/controller/UpdateInstaller.java b/app/src/main/java/org/lineageos/updater/controller/UpdateInstaller.java
-index de873500d6dee3303621d69b6465965ca0b8ba32..68082f9f07fa69996b5a561ed314525f3d4389e5 100644
+index de873500d6dee3303621d69b6465965ca0b8ba32..616f6f60ba725495bd81105313eb369cf604adda 100644
 --- a/app/src/main/java/org/lineageos/updater/controller/UpdateInstaller.java
 +++ b/app/src/main/java/org/lineageos/updater/controller/UpdateInstaller.java
 @@ -6,6 +6,10 @@ package org.lineageos.updater.controller;
@@ -630,7 +641,12 @@ index de873500d6dee3303621d69b6465965ca0b8ba32..68082f9f07fa69996b5a561ed314525f
  import android.util.Log;
  
  import androidx.preference.PreferenceManager;
-@@ -19,17 +23,23 @@ import org.lineageos.updater.misc.Utils;
+@@ -15,21 +19,28 @@ import org.lineageos.updater.data.UpdateStatus;
+ import org.lineageos.updater.deviceinfo.DeviceInfoUtils;
+ import org.lineageos.updater.misc.Constants;
+ import org.lineageos.updater.util.FileUtils;
++import org.lineageos.updater.util.OtaMetadataParser;
+ import org.lineageos.updater.misc.Utils;
  
  import java.io.File;
  import java.io.IOException;
@@ -655,7 +671,7 @@ index de873500d6dee3303621d69b6465965ca0b8ba32..68082f9f07fa69996b5a561ed314525f
  
      private Thread mPrepareUpdateThread;
      private volatile boolean mCanCancel;
-@@ -66,6 +76,11 @@ class UpdateInstaller {
+@@ -66,6 +77,11 @@ class UpdateInstaller {
  
          Update update = mUpdaterController.getUpdate(downloadId);
          SharedPreferences preferences = PreferenceManager.getDefaultSharedPreferences(mContext);
@@ -667,7 +683,7 @@ index de873500d6dee3303621d69b6465965ca0b8ba32..68082f9f07fa69996b5a561ed314525f
          long buildTimestamp = DeviceInfoUtils.getBuildDateTimestamp();
          long lastBuildTimestamp = preferences.getLong(Constants.PREF_INSTALL_OLD_TIMESTAMP,
                  buildTimestamp);
-@@ -88,13 +103,86 @@ class UpdateInstaller {
+@@ -88,13 +104,89 @@ class UpdateInstaller {
      }
  
      private void installPackage(File update, String downloadId) {
@@ -681,6 +697,9 @@ index de873500d6dee3303621d69b6465965ca0b8ba32..68082f9f07fa69996b5a561ed314525f
 +            // Authenticate the exact copy that will be handed to Recovery.
 +            // Uncrypt modifies its underlying blocks, so do this beforehand.
 +            android.os.RecoverySystem.verifyPackage(update, null, null);
++            // A verified download can outlive the build it was meant for.
++            // Recheck the actual staged copy before uncrypt or a BCB change.
++            new OtaMetadataParser(update).requireMatches(mUpdaterController.getUpdate(downloadId));
 +            // Prepare the recovery block map while Android and /data are fully
 +            // available. Relying on ShutdownThread to run uncrypt during the
 +            // reboot leaves cacheless non-A/B devices vulnerable to entering
@@ -759,7 +778,7 @@ index de873500d6dee3303621d69b6465965ca0b8ba32..68082f9f07fa69996b5a561ed314525f
          }
      }
  
-@@ -106,8 +194,9 @@ class UpdateInstaller {
+@@ -106,8 +198,9 @@ class UpdateInstaller {
              @Override
              public void run() {
                  try {
@@ -771,7 +790,7 @@ index de873500d6dee3303621d69b6465965ca0b8ba32..68082f9f07fa69996b5a561ed314525f
                      try {
                          Set<PosixFilePermission> perms = new HashSet<>();
                          perms.add(PosixFilePermission.OWNER_READ);
-@@ -117,22 +206,25 @@ class UpdateInstaller {
+@@ -117,22 +210,25 @@ class UpdateInstaller {
                          Files.setPosixFilePermissions(uncryptFile.toPath(), perms);
                      } catch (IOException exception) {}
  
@@ -808,7 +827,7 @@ index de873500d6dee3303621d69b6465965ca0b8ba32..68082f9f07fa69996b5a561ed314525f
                  } finally {
                      synchronized (UpdateInstaller.this) {
                          mCanCancel = false;
-@@ -145,13 +237,19 @@ class UpdateInstaller {
+@@ -145,13 +241,19 @@ class UpdateInstaller {
          };
  
          mPrepareUpdateThread = new Thread(copyUpdateRunnable);
@@ -831,14 +850,15 @@ index de873500d6dee3303621d69b6465965ca0b8ba32..68082f9f07fa69996b5a561ed314525f
  
      public synchronized void cancel() {
 diff --git a/app/src/main/java/org/lineageos/updater/controller/UpdaterController.java b/app/src/main/java/org/lineageos/updater/controller/UpdaterController.java
-index 9b8561236b5cfd99a08d944b20fba2eb124e2a7c..bee62e9e41228bc61ecae02f4ebc66aec75f5228 100644
+index 9b8561236b5cfd99a08d944b20fba2eb124e2a7c..844e069b8fec842b8a3f8ca24a6b4409baff0108 100644
 --- a/app/src/main/java/org/lineageos/updater/controller/UpdaterController.java
 +++ b/app/src/main/java/org/lineageos/updater/controller/UpdaterController.java
-@@ -19,11 +19,11 @@ import org.lineageos.updater.data.source.local.UpdatesLocalDataSource;
+@@ -19,11 +19,12 @@ import org.lineageos.updater.data.source.local.UpdatesLocalDataSource;
  import org.lineageos.updater.data.source.local.UpdatesDatabase;
  import org.lineageos.updater.download.DownloadClient;
  import org.lineageos.updater.misc.Utils;
 +import org.lineageos.updater.util.FileUtils;
++import org.lineageos.updater.util.OtaMetadataParser;
  
  import java.io.File;
  import java.io.IOException;
@@ -847,16 +867,23 @@ index 9b8561236b5cfd99a08d944b20fba2eb124e2a7c..bee62e9e41228bc61ecae02f4ebc66ae
  import java.util.List;
  import java.util.Map;
  import java.util.Set;
-@@ -51,7 +51,7 @@ public class UpdaterController {
+@@ -50,8 +51,13 @@ public class UpdaterController {
+ 
      private final File mDownloadRoot;
  
-     private int mActiveDownloads = 0;
+-    private int mActiveDownloads = 0;
 -    private final Set<String> mVerifyingUpdates = new HashSet<>();
++    private volatile int mActiveDownloads = 0;
++
 +    private final Set<String> mVerifyingUpdates = ConcurrentHashMap.newKeySet();
++
++    public static synchronized boolean hasActiveWork() {
++        return sUpdaterController != null && sUpdaterController.isBusy();
++    }
  
      public static synchronized UpdaterController getInstance(Context context) {
          if (sUpdaterController == null) {
-@@ -256,11 +256,14 @@ public class UpdaterController {
+@@ -256,11 +262,14 @@ public class UpdaterController {
      private void verifyUpdateAsync(final String downloadId) {
          mVerifyingUpdates.add(downloadId);
          new Thread(() -> {
@@ -870,11 +897,11 @@ index 9b8561236b5cfd99a08d944b20fba2eb124e2a7c..bee62e9e41228bc61ecae02f4ebc66ae
                  Update update = entry.mUpdate;
                  File file = update.getFile();
 -                if (file.exists() && verifyPackage(file)) {
-+                if (file != null && file.exists() && verifyPackage(file, update.getFileSize(), downloadId)) {
++                if (file != null && file.exists() && verifyPackage(file, update, downloadId)) {
                      file.setReadable(true, false);
                      synchronized (entry) {
                          entry.mUpdate = entry.mUpdate.withStatus(UpdateStatus.VERIFIED);
-@@ -275,14 +278,19 @@ public class UpdaterController {
+@@ -275,16 +284,22 @@ public class UpdaterController {
                                  .build();
                      }
                  }
@@ -886,15 +913,19 @@ index 9b8561236b5cfd99a08d944b20fba2eb124e2a7c..bee62e9e41228bc61ecae02f4ebc66ae
      }
  
 -    private boolean verifyPackage(File file) {
-+    private boolean verifyPackage(File file, long expectedSize, String expectedSha256) {
++    private boolean verifyPackage(File file, Update expected, String expectedSha256) {
          try {
-+            if (file.length() != expectedSize
++            if (file.length() != expected.getFileSize()
 +                    || !FileUtils.sha256(file).equalsIgnoreCase(expectedSha256)) {
 +                throw new IOException("Downloaded OTA differs from the feed size or SHA-256");
 +            }
              android.os.RecoverySystem.verifyPackage(file, null, null);
-             Log.e(TAG, "Verification successful");
+-            Log.e(TAG, "Verification successful");
++            new OtaMetadataParser(file).requireMatches(expected);
++            Log.i(TAG, "Verification successful");
              return true;
+         } catch (Exception e) {
+             Log.e(TAG, "Verification failed", e);
 diff --git a/app/src/main/java/org/lineageos/updater/controller/UpdaterService.java b/app/src/main/java/org/lineageos/updater/controller/UpdaterService.java
 index 58eb81032d3c710d217c29c1d61d11a4c2817033..72b4e1b5f4a84fa5af6b8921c46a21f55e090a81 100644
 --- a/app/src/main/java/org/lineageos/updater/controller/UpdaterService.java
@@ -979,7 +1010,7 @@ index 58eb81032d3c710d217c29c1d61d11a4c2817033..72b4e1b5f4a84fa5af6b8921c46a21f5
          mNotificationStyle.setBigContentTitle(buildInfo);
          mNotificationBuilder.setContentTitle(buildInfo);
 diff --git a/app/src/main/java/org/lineageos/updater/data/Update.kt b/app/src/main/java/org/lineageos/updater/data/Update.kt
-index 194dc020db63ed4252c8e5a47ae3d9a361bf5ac5..5cc1d489022cf7eb65eac881837c69f090fee748 100644
+index 194dc020db63ed4252c8e5a47ae3d9a361bf5ac5..6276ad519f0d703fed92f3b4e2edfcb908e15925 100644
 --- a/app/src/main/java/org/lineageos/updater/data/Update.kt
 +++ b/app/src/main/java/org/lineageos/updater/data/Update.kt
 @@ -31,8 +31,10 @@ data class Update(
@@ -1013,7 +1044,7 @@ index 194dc020db63ed4252c8e5a47ae3d9a361bf5ac5..5cc1d489022cf7eb65eac881837c69f0
          fun setAvailableOnline(v: Boolean) = apply { isAvailableOnline = v }
          fun setDownloadId(v: String) = apply { downloadId = v }
          fun setDownloadUrl(v: String?) = apply { downloadUrl = v }
-@@ -114,7 +118,7 @@ data class Update(
+@@ -114,10 +118,14 @@ data class Update(
              isAvailableOnline, downloadId, downloadUrl, eta, file, fileSize,
              isFinalizing, installProgress, name, osPatchLevel, osSdkLevel, payloadMetadataOffset,
              payloadMetadataSize, payloadOffset, payloadSize, payloadPropertiesOffset,
@@ -1022,6 +1053,20 @@ index 194dc020db63ed4252c8e5a47ae3d9a361bf5ac5..5cc1d489022cf7eb65eac881837c69f0
          )
      }
  
++    val isIncremental: Boolean
++        get() = if (downloadId == LOCAL_ID) type == LOCAL_INCREMENTAL else
++            name.endsWith("-incremental-ota.zip")
++
+     fun hasPayloadFileRanges(): Boolean =
+         payloadOffset != null && payloadSize != null &&
+             payloadPropertiesOffset != null && payloadPropertiesSize != null
+@@ -130,5 +138,6 @@ data class Update(
+ 
+     companion object {
+         const val LOCAL_ID = "local"
++        const val LOCAL_INCREMENTAL = "local-incremental"
+     }
+ }
 diff --git a/app/src/main/java/org/lineageos/updater/data/source/network/NetworkUpdate.kt b/app/src/main/java/org/lineageos/updater/data/source/network/NetworkUpdate.kt
 index 8e2ff5b38f75c22d3ab6290ea59d107842420435..ea1683612d6a10fe1a845a839802e9990118b57e 100644
 --- a/app/src/main/java/org/lineageos/updater/data/source/network/NetworkUpdate.kt
@@ -1427,6 +1472,68 @@ index ab9096fc91af9b8cb48fbc6dbb5f86d2ba7781dc..e667e699135ab921504062608c12c17c
                  previousState = state
                  trySend(state)
              }
+diff --git a/app/src/main/java/org/lineageos/updater/util/BlockSource.kt b/app/src/main/java/org/lineageos/updater/util/BlockSource.kt
+new file mode 100644
+index 0000000000000000000000000000000000000000..edbb42f76a24e0a95bbc2f18a72f1ba1a2586b74
+--- /dev/null
++++ b/app/src/main/java/org/lineageos/updater/util/BlockSource.kt
+@@ -0,0 +1,56 @@
++/*
++ * SPDX-FileCopyrightText: Pure Pixel contributors
++ * SPDX-License-Identifier: Apache-2.0
++ */
++package org.lineageos.updater.util
++
++import android.os.SystemProperties
++import org.lineageos.updater.deviceinfo.DeviceInfoUtils
++
++/** Only the signed, unlocked slot A product can be a source for a smaller package. */
++internal data class BlockSource(
++    val device: String,
++    val fingerprint: String,
++    val incremental: String,
++    val timestamp: Long,
++    val sdk: Int,
++    val patch: String,
++    val slot: String,
++    val unlocked: Boolean,
++    val ab: Boolean,
++) {
++    fun matches(name: String, build: String, version: String, date: Long): Boolean =
++        !ab && unlocked && slot == "_a" && device == "TB132FU" && name == device &&
++            fingerprint == build && incremental == version && timestamp == date && date > 0 &&
++            sdk > 0 && patch.matches(PATCH) && validIdentity(build, version)
++
++    fun supports(targetTime: Long, targetSdk: Int?, targetPatch: String?): Boolean =
++        targetTime > timestamp && sdk == targetSdk && targetPatch != null &&
++            PATCH.matches(targetPatch) && targetPatch >= patch
++
++    companion object {
++        private val PATCH = Regex("[0-9]{4}-[0-9]{2}-[0-9]{2}")
++        private val VERSION = Regex("PurePixel[A-Za-z0-9._-]{1,85}\\.TB132FU\\.R[0-9][A-Za-z0-9._-]{0,48}")
++        private val PRODUCT = Regex("Lenovo/aosp_tb132fu/TB132FU:[0-9.]+/[A-Za-z0-9._-]+/")
++
++        fun validIdentity(build: String, version: String): Boolean {
++            val suffix = "$version:user/release-keys"
++            return VERSION.matches(version) && build.endsWith(suffix) &&
++                PRODUCT.matches(build.removeSuffix(suffix))
++        }
++
++        // Read the product properties. There is no inference from a Settings kernel label.
++        fun installed() = BlockSource(
++            SystemProperties.get("ro.product.device", ""),
++            SystemProperties.get("ro.build.fingerprint", ""),
++            DeviceInfoUtils.buildVersionIncremental,
++            DeviceInfoUtils.buildDateTimestamp,
++            DeviceInfoUtils.sdkLevel,
++            DeviceInfoUtils.buildSecurityPatch,
++            SystemProperties.get("ro.boot.slot_suffix", ""),
++            SystemProperties.get("ro.boot.flash.locked", "") == "0" &&
++                SystemProperties.get("ro.boot.verifiedbootstate", "") == "orange",
++            DeviceInfoUtils.isABDevice,
++        )
++    }
++}
 diff --git a/app/src/main/java/org/lineageos/updater/util/FileUtils.kt b/app/src/main/java/org/lineageos/updater/util/FileUtils.kt
 index 2964a64adb8976fa8537cd22a8583a6f13a6dee4..b2aab70075d82ca167d90f7eb17ddba93f42a118 100644
 --- a/app/src/main/java/org/lineageos/updater/util/FileUtils.kt
@@ -1581,6 +1688,121 @@ index 4a0da3cb077a54e492d3aededb09e0e19f67716d..fe7c1cfe851fe36de32432e52c9ecf2d
          !DeviceInfoUtils.isDowngradingAllowed &&
                  (update.timestamp < DeviceInfoUtils.buildDateTimestamp ||
                          update.osSdkLevel < DeviceInfoUtils.sdkLevel) -> BlockedReason.DOWNGRADE
+diff --git a/app/src/main/java/org/lineageos/updater/util/OtaMetadataParser.kt b/app/src/main/java/org/lineageos/updater/util/OtaMetadataParser.kt
+index d31fb01da1c14bfe77568352b015e2e61d93b432..45a0b5329efbb0482b772b06fee206e779f170c5 100644
+--- a/app/src/main/java/org/lineageos/updater/util/OtaMetadataParser.kt
++++ b/app/src/main/java/org/lineageos/updater/util/OtaMetadataParser.kt
+@@ -6,6 +6,7 @@
+ package org.lineageos.updater.util
+ 
+ import android.ota.nano.OtaPackageMetadata.OtaMetadata
++import org.lineageos.updater.data.Update
+ import java.io.File
+ import java.io.IOException
+ import java.util.zip.ZipFile
+@@ -15,9 +16,17 @@ class OtaMetadataParser @Throws(IOException::class) constructor(file: File) {
+     val securityPatchLevel: String
+     val timestamp: Long
+     val isABUpdate: Boolean
++    val isIncremental: Boolean
+ 
+     init {
+-        val metadata = ZipFile(file).use { readMetadata(it) }
++        val metadata = ZipFile(file).use { zip ->
++            val pb = OtaMetadata.parseFrom(readMetadata(zip, METADATA_PROTO_NAME))
++            if (pb.type == OtaMetadata.BLOCK) {
++                val text = readMetadata(zip, METADATA_NAME).decodeToString()
++                checkBlock(pb, text)
++            }
++            pb
++        }
+         isABUpdate = when (metadata.type) {
+             OtaMetadata.AB -> true
+             OtaMetadata.BLOCK -> false
+@@ -25,22 +34,75 @@ class OtaMetadataParser @Throws(IOException::class) constructor(file: File) {
+             else -> throw IOException("Unsupported OTA type: ${metadata.type}")
+         }
+ 
+-        val postcondition = metadata.postcondition
+-        sdkLevel = postcondition.sdkLevel.toInt()
++        isIncremental = !metadata.precondition?.build.isNullOrEmpty()
++        val postcondition = metadata.postcondition ?: throw IOException("No OTA target")
++        sdkLevel = postcondition.sdkLevel.toIntOrNull() ?: throw IOException("No OTA SDK")
+         securityPatchLevel = postcondition.securityPatchLevel
+         timestamp = postcondition.timestamp
+     }
+ 
++    @Throws(IOException::class)
++    fun requireMatches(expected: Update?) {
++        if (expected == null || isABUpdate || timestamp != expected.timestamp ||
++            sdkLevel != expected.osSdkLevel || securityPatchLevel != expected.osPatchLevel ||
++            isIncremental != expected.isIncremental
++        ) throw IOException("Signed BLOCK metadata differs from the selected update")
++    }
++
+     companion object {
+-        private const val METADATA_PROTO_NAME = "META-INF/com/android/metadata.pb"
++        private const val METADATA_NAME = "META-INF/com/android/metadata"
++        private const val METADATA_PROTO_NAME = "$METADATA_NAME.pb"
+ 
+-        @Throws(IOException::class)
+-        private fun readMetadata(zipFile: ZipFile): OtaMetadata {
+-            val entry = zipFile.getEntry(METADATA_PROTO_NAME)
+-                ?: throw IOException("Couldn't find $METADATA_PROTO_NAME in ${zipFile.name}")
++        private fun checkBlock(meta: OtaMetadata, text: String) {
++            val legacy = mutableMapOf<String, String>()
++            for (line in text.lineSequence().filter { it.isNotEmpty() }) {
++                val key = line.substringBefore('=')
++                if ('=' !in line || key.isEmpty() || legacy.put(key, line.substringAfter('=')) != null) {
++                    throw IOException("Invalid OTA metadata")
++                }
++            }
++
++            val pre = meta.precondition ?: throw IOException("No OTA source")
++            val post = meta.postcondition ?: throw IOException("No OTA target")
++            if (meta.wipe || meta.downgrade || meta.splDowngrade || meta.requiredCache != 0L ||
++                legacy["ota-type"] != "BLOCK" || legacy["ota-required-cache"] != "0" ||
++                listOf("ota-wipe", "ota-downgrade", "spl-downgrade").any { it in legacy } ||
++                pre.device.singleOrNull() != "TB132FU" || legacy["pre-device"] != "TB132FU" ||
++                legacy["post-build"] != post.build.singleOrNull() ||
++                legacy["post-build-incremental"] != post.buildIncremental ||
++                legacy["post-timestamp"] != post.timestamp.toString() ||
++                legacy["post-sdk-level"] != post.sdkLevel ||
++                legacy["post-security-patch-level"] != post.securityPatchLevel
++            ) throw IOException("Inconsistent or unsupported BLOCK package")
++
++            if (pre.build.isEmpty() && pre.buildIncremental.isEmpty() &&
++                "pre-build" !in legacy && "pre-build-incremental" !in legacy
++            ) return
++
++            val source = BlockSource.installed()
++            val fingerprint = pre.build.singleOrNull() ?: throw IOException("Ambiguous source")
++            val target = post.build.singleOrNull() ?: throw IOException("Ambiguous target")
++            if (legacy["pre-build"] != fingerprint ||
++                legacy["pre-build-incremental"] != pre.buildIncremental ||
++                !source.matches(pre.device.single(), fingerprint, pre.buildIncremental, pre.timestamp) ||
++                pre.sdkLevel != source.sdk.toString() || pre.securityPatchLevel != source.patch ||
++                !source.supports(post.timestamp, post.sdkLevel.toIntOrNull(), post.securityPatchLevel) ||
++                !BlockSource.validIdentity(target, post.buildIncremental) ||
++                post.buildIncremental == pre.buildIncremental ||
++                post.device.singleOrNull() != source.device ||
++                pre.partitionState.isNotEmpty() || post.partitionState.isNotEmpty()
++            ) throw IOException("Incremental requires its exact source build. Use the full update.")
++        }
+ 
++        private fun readMetadata(zipFile: ZipFile, name: String): ByteArray {
++            val entry = zipFile.getEntry(name) ?: throw IOException("Missing $name")
++            if (entry.size !in 1L..65536L ||
++                zipFile.entries().asSequence().count { it.name == name } != 1
++            ) throw IOException("Invalid or duplicate $name")
+             return zipFile.getInputStream(entry).use { input ->
+-                OtaMetadata.parseFrom(input.readBytes())
++                val bytes = input.readNBytes(65537)
++                if (bytes.size.toLong() != entry.size) throw IOException("Incomplete $name")
++                bytes
+             }
+         }
+     }
 diff --git a/app/src/main/jni/OtaStaging.cpp b/app/src/main/jni/OtaStaging.cpp
 new file mode 100644
 index 0000000000000000000000000000000000000000..8eb93af44a6a64b0f86be6a4675ee9082627b85d
