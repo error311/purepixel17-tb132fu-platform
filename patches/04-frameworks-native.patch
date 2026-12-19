@@ -407,10 +407,20 @@ index 2379aced799964749e1f8e971faba99e196b41e9..a59343ef2b7c0cc0a46766c76fd51110
  
      bool mPredictCompositionStrategy = false;
 diff --git a/services/surfaceflinger/CompositionEngine/include/compositionengine/impl/OutputCompositionState.h b/services/surfaceflinger/CompositionEngine/include/compositionengine/impl/OutputCompositionState.h
-index e1ebb6759a9e9e771d609dd360bf47346a587594..5e25e27467de719e9a75061bf5d38073045664f3 100644
+index e1ebb6759a9e9e771d609dd360bf47346a587594..83839fbb60e6d11f45ace9c5bc5c0045339b5e32 100644
 --- a/services/surfaceflinger/CompositionEngine/include/compositionengine/impl/OutputCompositionState.h
 +++ b/services/surfaceflinger/CompositionEngine/include/compositionengine/impl/OutputCompositionState.h
-@@ -142,6 +142,14 @@ struct OutputCompositionState {
+@@ -53,6 +53,9 @@ struct OutputCompositionState {
+     // If false, composition will not be performed for this display
+     bool isEnabled{false};
+ 
++    // Legacy MT6893 hardware composers share a scaler with video output.
++    bool useClientForLargeRgbDownscales{false};
++
+     // If false, this output is not considered secure
+     bool isSecure{false};
+ 
+@@ -142,6 +145,14 @@ struct OutputCompositionState {
      // The frameInterval for the next present
      Fps frameInterval{};
  
@@ -544,6 +554,113 @@ index 046441b902537744d79fff6b226b3131ed7ba80e..31415fa6ba4a52663d487420d8e2c2ab
          case ui::ColorMode::SRGB:
              bestDataSpace = ui::Dataspace::V0_SRGB;
              break;
+diff --git a/services/surfaceflinger/CompositionEngine/src/OutputLayer.cpp b/services/surfaceflinger/CompositionEngine/src/OutputLayer.cpp
+index d91ca4cb6ebd27f5232212ecc9aba8787eae5fec..04a0606f90ddc70debb8f0548209fdf11b6efda8 100644
+--- a/services/surfaceflinger/CompositionEngine/src/OutputLayer.cpp
++++ b/services/surfaceflinger/CompositionEngine/src/OutputLayer.cpp
+@@ -65,6 +65,43 @@ namespace impl {
+ 
+ namespace {
+ 
++// On the TB132FU panel the HIDL composer and decoder can both queue
++// MDP conversions. Large RGB downscales then miss multiple presents and
++// old pictures reappear. Let RenderEngine scale only the affected buffer.
++// Check each submission so changing size, dataspace or protection can
++// restore ordinary composition even without a new geometry transaction.
++bool needsClientDownscale(const LayerFECompositionState& layer,
++                          const OutputLayerCompositionState& state) {
++    if (!layer.buffer || layer.isSecure || layer.hasProtectedContent.get() ||
++        layer.sidebandStream || layer.hdrMetadata.validTypes || layer.agtm ||
++        layer.currentHdrSdrRatio > 1.f || layer.desiredHdrSdrRatio > 1.f ||
++        state.overrideInfo.buffer) {
++        return false;
++    }
++    const auto space = layer.dataspace.get();
++    if (space != ui::Dataspace::V0_SRGB && space != ui::Dataspace::SRGB) return false;
++    const auto format = static_cast<ui::PixelFormat>(layer.buffer->getPixelFormat());
++    if (format != ui::PixelFormat::RGBA_8888 && format != ui::PixelFormat::RGBA_1010102) {
++        return false;
++    }
++    constexpr uint64_t required = GRALLOC_USAGE_HW_TEXTURE | GRALLOC_USAGE_HW_RENDER |
++            GRALLOC_USAGE_HW_COMPOSER;
++    constexpr uint64_t excluded = GRALLOC_USAGE_PROTECTED | GRALLOC_USAGE_HW_CAMERA_MASK |
++            GRALLOC_USAGE_HW_VIDEO_ENCODER | GRALLOC_USAGE_SW_WRITE_MASK;
++    if ((layer.buffer->getUsage() & (required | excluded)) != required) return false;
++
++    const auto& src = state.sourceCrop;
++    const float w = src.getWidth(), h = src.getHeight();
++    if (!std::isfinite(w) || !std::isfinite(h) || std::max(w, h) < 2560.f ||
++        std::min(w, h) < 1440.f) {
++        return false;
++    }
++    float dstW = static_cast<float>(state.displayFrame.getWidth());
++    float dstH = static_cast<float>(state.displayFrame.getHeight());
++    if (state.bufferTransform & HAL_TRANSFORM_ROT_90) std::swap(dstW, dstH);
++    return dstW > 0.f && dstH > 0.f && dstW < w && dstH < h;
++}
++
+ FloatRect reduce(const FloatRect& win, const Region& exclude) {
+     if (CC_LIKELY(exclude.isEmpty())) {
+         return win;
+@@ -705,6 +742,11 @@ void OutputLayer::writeStateToHWC(bool includeGeometry, bool skipLayer, uint32_t
+     writeOutputIndependentPerFrameStateToHWC(hwcLayer.get(), *outputIndependentState,
+                                              requestedCompositionType, skipLayer);
+ 
++    if (requestedCompositionType == Composition::DEVICE && !skipLayer && !isPeekingThrough &&
++        getOutput().getState().useClientForLargeRgbDownscales &&
++        needsClientDownscale(*outputIndependentState, state)) {
++        requestedCompositionType = Composition::CLIENT;
++    }
+     writeCompositionTypeToHWC(hwcLayer.get(), requestedCompositionType, isPeekingThrough,
+                               skipLayer);
+     if (hasLutsProperties) {
+diff --git a/services/surfaceflinger/CompositionEngine/tests/OutputLayerTest.cpp b/services/surfaceflinger/CompositionEngine/tests/OutputLayerTest.cpp
+index f4aeab723f644f9534452b4fffe49bab629e8e24..d945ce958e1453b74e3fac90b56a9b331ccabff2 100644
+--- a/services/surfaceflinger/CompositionEngine/tests/OutputLayerTest.cpp
++++ b/services/surfaceflinger/CompositionEngine/tests/OutputLayerTest.cpp
+@@ -1137,6 +1137,42 @@ TEST_F(OutputLayerWriteStateToHWCTest, canSetPerFrameStateForDevice) {
+                                  /*hasLutsProperties*/ false);
+ }
+ 
++TEST_F(OutputLayerWriteStateToHWCTest, scalesLargeRgbInClientOnlyWhileFittedAndEligible) {
++    constexpr uint64_t usage = GRALLOC_USAGE_HW_TEXTURE | GRALLOC_USAGE_HW_RENDER |
++            GRALLOC_USAGE_HW_COMPOSER;
++    mLayerFEState.buffer = sp<GraphicBuffer>::make(2560, 1440, PIXEL_FORMAT_RGBA_8888, 1, usage);
++    ASSERT_EQ(NO_ERROR, mLayerFEState.buffer->initCheck());
++    mLayerFEState.compositionType = Composition::DEVICE;
++    mLayerFEState.hdrMetadata = {};
++    mLayerFEState.sidebandStream = nullptr;
++    mLayerFEState.dataspace = ui::Dataspace::V0_SRGB;
++    auto& state = mOutputLayer.editState();
++    state.dataspace = ui::Dataspace::V0_SRGB;
++    state.bufferTransform = static_cast<Hwc2::Transform>(TR_IDENT);
++    state.sourceCrop = FloatRect{0, 0, 2560, 1440};
++    state.displayFrame = Rect{0, 46, 1792, 1054};
++
++    auto submit = [&](Composition expected) {
++        expectPerFrameCommonCalls(SimulateUnsupported::None, state.dataspace);
++        EXPECT_CALL(*mHwcLayer, setPerFrameMetadata(kSupportedPerFrameMetadata, _));
++        EXPECT_CALL(*mHwcLayer, setBuffer(_, _, kFence));
++        expectSetCompositionTypeCall(expected);
++        mOutputLayer.writeStateToHWC(false, false, 0, false, false, false);
++        EXPECT_EQ(expected, state.hwc->hwcCompositionType);
++        EXPECT_FALSE(state.forceClientComposition);
++    };
++
++    submit(Composition::DEVICE);
++    mOutputState.useClientForLargeRgbDownscales = true;
++    submit(Composition::CLIENT);
++    mLayerFEState.isSecure = true;
++    submit(Composition::DEVICE);
++    mLayerFEState.isSecure = false;
++    submit(Composition::CLIENT);
++    state.displayFrame = Rect{0, 0, 2560, 1440};
++    submit(Composition::DEVICE);
++}
++
+ TEST_F(OutputLayerWriteStateToHWCTest, compositionTypeIsNotSetIfUnchanged) {
+     (*mOutputLayer.editState().hwc).hwcCompositionType = Composition::SOLID_COLOR;
+ 
 diff --git a/services/surfaceflinger/CompositionEngine/tests/OutputTest.cpp b/services/surfaceflinger/CompositionEngine/tests/OutputTest.cpp
 index 37f9ffe700f3d37419bb65a7b7f11d710b178dac..9ce982d0cee445c48c5c527b0d7c070fcb2c8eb6 100644
 --- a/services/surfaceflinger/CompositionEngine/tests/OutputTest.cpp
@@ -990,7 +1107,7 @@ index 31fa05440f2463062012d362e261ac3848fcf267..8ed1b0ba9ead89314245eaedcc6e3504
      return {
              .early =
 diff --git a/services/surfaceflinger/SurfaceFlinger.cpp b/services/surfaceflinger/SurfaceFlinger.cpp
-index 9ca23b8cfbbb1aab498a3b035c7054e22839e530..4c66da4362be1a3343fa0fee0ed459551e95a237 100644
+index 9ca23b8cfbbb1aab498a3b035c7054e22839e530..8c43ce9e033538dba1c287cb6080bb3775f43461 100644
 --- a/services/surfaceflinger/SurfaceFlinger.cpp
 +++ b/services/surfaceflinger/SurfaceFlinger.cpp
 @@ -89,6 +89,7 @@
@@ -1102,7 +1219,22 @@ index 9ca23b8cfbbb1aab498a3b035c7054e22839e530..4c66da4362be1a3343fa0fee0ed45955
          }
          return;
      }
-@@ -5118,7 +5194,16 @@ void SurfaceFlinger::processDisplayChanged(const wp<IBinder>& displayToken,
+@@ -4996,6 +5072,14 @@ void SurfaceFlinger::processDisplayAdded(const wp<IBinder>& displayToken,
+     auto display = setupNewDisplayDeviceInternal(displayToken, std::move(compositionDisplay), state,
+                                                  displaySurface, compositionSurface);
+ 
++    if (state.isPhysical() && getHwComposer().getComposer()->isLegacyHidl() &&
++        base::GetProperty("ro.product.vendor.device", "") == "TB132FU") {
++        display->getCompositionDisplay()->editState().useClientForLargeRgbDownscales =
++                mPhysicalDisplays.get(state.getPhysical().id)
++                        .transform(&PhysicalDisplay::isInternal)
++                        .value_or(false);
++    }
++
+     if (mScheduler) {
+         const bool shouldRegister =
+                 state.isPhysical() || FlagManager::getInstance().vd_aware_scheduler();
+@@ -5118,7 +5202,16 @@ void SurfaceFlinger::processDisplayChanged(const wp<IBinder>& displayToken,
      }();
      // Recreate the DisplayDevice if the surface or sequence ID changed.
      if (didVirtualDisplaySurfaceChange || currentState.sequenceId != drawingState.sequenceId) {
@@ -1119,7 +1251,7 @@ index 9ca23b8cfbbb1aab498a3b035c7054e22839e530..4c66da4362be1a3343fa0fee0ed45955
              display->disconnect();
              if (const auto virtualDisplayIdVariant = display->getVirtualDisplayIdVariant()) {
                  releaseVirtualDisplay(*virtualDisplayIdVariant);
-@@ -5141,6 +5226,16 @@ void SurfaceFlinger::processDisplayChanged(const wp<IBinder>& displayToken,
+@@ -5141,6 +5234,16 @@ void SurfaceFlinger::processDisplayChanged(const wp<IBinder>& displayToken,
          }
  
          processDisplayAdded(displayToken, currentState);
@@ -1136,7 +1268,7 @@ index 9ca23b8cfbbb1aab498a3b035c7054e22839e530..4c66da4362be1a3343fa0fee0ed45955
  
          if (currentState.isPhysical()) {
              static_cast<void>(
-@@ -5948,8 +6043,12 @@ TransactionHandler::TransactionReadiness SurfaceFlinger::transactionReadyBufferC
+@@ -5948,8 +6051,12 @@ TransactionHandler::TransactionReadiness SurfaceFlinger::transactionReadyBufferC
                          s.bufferData->acquireFence->getStatus() != Fence::Status::Unsignaled;
                  if (!fenceSignaled) {
                      layersWithUnsignaledFences.push_back(layer->id);
