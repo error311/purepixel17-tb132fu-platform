@@ -73,25 +73,41 @@ case "$ota_type" in
         exit 1
         ;;
 esac
+# The first v2 file must work on every eligible predecessor. A smaller
+# download belongs in the separate, source-qualified incrementals list.
+if grep -Eq '^(pre-build|pre-build-incremental|ota-downgrade|ota-wipe|spl-downgrade)=' <<<"$metadata"; then
+    printf 'The public fallback must be a full package without a source, wipe or downgrade flag.\n' >&2
+    exit 1
+fi
 spl_pattern='^2026-08-[0-9][0-9]$'
 version=17
-if [[ "$build" == PurePixel17.TB132FU.R7 || ( "$build" == PurePixel17.2.TB132FU.R8 || "$build" == PurePixel17.2.TB132FU.R9 || "$build" == PurePixel17.2.TB132FU.R10 || "$build" == PurePixel17.2.TB132FU.R11 || "$build" == PurePixel17.2.TB132FU.R12 || "$build" == PurePixel17.2.TB132FU.R13 || "$build" == PurePixel17.2.TB132FU.R14 ) ]]; then
+qpr2=false
+case "$build" in
+    PurePixel17.2.TB132FU.R8|PurePixel17.2.TB132FU.R9|PurePixel17.2.TB132FU.R1[0-4]|PurePixel17.2.TB132FU.R14.rev2)
+        qpr2=true
+        ;;
+    PurePixel17.2.TB132FU.*)
+        printf 'Unlisted QPR2 build. Private test releases cannot be advertised.\n' >&2
+        exit 1
+        ;;
+esac
+if [[ "$build" == PurePixel17.TB132FU.R7 || "$qpr2" == true ]]; then
     [[ "$ota_type" == BLOCK ]] || {
         printf 'Pure Pixel R7 through R14 require a classic BLOCK OTA.\n' >&2
         exit 1
     }
     spl_pattern='^2026-11-01$'
-    if [[ ( "$build" == PurePixel17.2.TB132FU.R8 || "$build" == PurePixel17.2.TB132FU.R9 || "$build" == PurePixel17.2.TB132FU.R10 || "$build" == PurePixel17.2.TB132FU.R11 || "$build" == PurePixel17.2.TB132FU.R12 || "$build" == PurePixel17.2.TB132FU.R13 || "$build" == PurePixel17.2.TB132FU.R14 ) ]]; then
+    if [[ "$qpr2" == true ]]; then
         spl_pattern='^2026-12-01$'
         version=17.2
     fi
 fi
 
-# Signed R7 and R8 metadata uses the fitted Lenovo device name.
+# Signed R7 and QPR2 metadata use the fitted Lenovo device name.
 [[ "$device" == tb132fu ||
     ( "$device" == TB132FU &&
-      ( "$build" == PurePixel17.TB132FU.R7 || ( "$build" == PurePixel17.2.TB132FU.R8 || "$build" == PurePixel17.2.TB132FU.R9 || "$build" == PurePixel17.2.TB132FU.R10 || "$build" == PurePixel17.2.TB132FU.R11 || "$build" == PurePixel17.2.TB132FU.R12 || "$build" == PurePixel17.2.TB132FU.R13 || "$build" == PurePixel17.2.TB132FU.R14 ) ) ) ]] || {
-    printf 'Refusing OTA for device: %s\n' "${device:-missing}" >&2
+      ( "$build" == PurePixel17.TB132FU.R7 || "$qpr2" == true ) ) ]] || {
+    printf 'Refusing OTA for device: %s\n' "$device" >&2
     exit 1
 }
 [[ "$timestamp" =~ ^[0-9]+$ && "$sdk" == 37 ]] || {
@@ -131,6 +147,15 @@ fi
     printf 'Could not derive a ZIP filename from URL: %s\n' "$download_url" >&2
     exit 1
 }
+
+if [[ "$build" == PurePixel17.2.TB132FU.R14.rev2 ]]; then
+    [[ "$filename" == PurePixel17.2-TB132FU-R14-K8-full-ota.zip &&
+       "$device" == TB132FU && "$(property ota-required-cache)" == 0 &&
+       "$(property post-build)" == "Lenovo/aosp_tb132fu/TB132FU:17/CP4A.261205.010/$build:user/release-keys" ]] || {
+        printf 'Unexpected R14 revision 2 package or identity.\n' >&2
+        exit 1
+    }
+fi
 
 sha256=$(sha256sum "$ota" | awk '{print $1}')
 size=$(stat -c '%s' "$ota")
