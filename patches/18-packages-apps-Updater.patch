@@ -1,3 +1,38 @@
+diff --git a/README.md b/README.md
+index fe551465201fb0f4c8246157d2787a3fe489b028..886c5e1ded48a8ef82cfaeed65d128ecb9d411a4 100644
+--- a/README.md
++++ b/README.md
+@@ -46,7 +46,29 @@ The `files[0].url` attribute is the URL of the file to be downloaded.
+ The `type` attribute is the string to be compared with the `ro.lineage.releasetype` property.  
+ The `version` attribute is the string to be compared with the `ro.lineage.build.version` property.  
+ 
+-Additional attributes are ignored.
++Smaller TB132FU downloads
++-------------------------
++
++Keep a signed full BLOCK OTA in `files[0]`. Older clients ignore extra
++attributes. New clients can also read an optional `incrementals` array next to
++`files`. Each offer describes a single source and destination.
++
++* Set `format` to `tb132fu-block-v1` and `pre_device` to `TB132FU`.
++* Copy `pre_build`, `pre_build_incremental` and `pre_timestamp` from the
++  installed release and the three corresponding `post_` fields from the
++  new release. Use the complete fingerprints and UTC seconds.
++* Bind `full_sha256` to the full package hash. Put the smaller download in
++  `file`, using the same fields as the full file with its own size, SHA-256,
++  URL and metadata ranges. Use a filename ending in `-incremental-ota.zip`
++  and serve it from the same HTTPS origin as the full package.
++
++A single matching offer can be used on the corresponding unlocked slot A
++installation. The updater verifies the signed package and checks both
++metadata representations again before handing it to Recovery. Recovery
++checks the actual retained blocks. If the source differs or a smaller
++download fails, choose **Always download full updates** in preferences
++and check for updates again. A signed full ZIP also works through local
++import. Back up important data before updating.
+ 
+ 
+ Build with Android Studio
 diff --git a/app/Android.bp b/app/Android.bp
 index 2cbfcf94776bb62a5bc3a5c75ba38a1d9016e488..bcb76f805bf7257680cc1b6b54b567f84565f262 100644
 --- a/app/Android.bp
@@ -339,7 +374,7 @@ index 0000000000000000000000000000000000000000..71f7ff75f3a29a5929ff931036877fb0
 +}
 \ No newline at end of file
 diff --git a/app/src/main/AndroidManifest.xml b/app/src/main/AndroidManifest.xml
-index 1cfa4d1871f4b4bd968401773d9b6a900a634444..f4ac9ffaa421af3a81a449f4b5e2a745954fe92e 100644
+index 1cfa4d1871f4b4bd968401773d9b6a900a634444..e55d1ab90e18443b26e7aac1c03cfb7001a26dc0 100644
 --- a/app/src/main/AndroidManifest.xml
 +++ b/app/src/main/AndroidManifest.xml
 @@ -5,7 +5,7 @@
@@ -347,7 +382,7 @@ index 1cfa4d1871f4b4bd968401773d9b6a900a634444..f4ac9ffaa421af3a81a449f4b5e2a745
  <manifest xmlns:android="http://schemas.android.com/apk/res/android"
      package="org.lineageos.updater"
 -    android:versionCode="1">
-+    android:versionCode="3">
++    android:versionCode="4">
  
      <uses-permission android:name="android.permission.ACCESS_CACHE_FILESYSTEM" />
      <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
@@ -535,7 +570,7 @@ index f63194c48c7433d50f8369c1c3de31c63790ea8f..f2f7cae014984eade3136988b6bcfbc9
          void onImportStarted();
  
 diff --git a/app/src/main/java/org/lineageos/updater/UpdaterApplication.kt b/app/src/main/java/org/lineageos/updater/UpdaterApplication.kt
-index f8fd572136a66e5b8e867543e8c0217d429b9081..9cdb94cd6281df28c1ab036820c54be126fdc3ba 100644
+index f8fd572136a66e5b8e867543e8c0217d429b9081..af86db6316bb96275e90f8bf53455f11d8c8c39d 100644
 --- a/app/src/main/java/org/lineageos/updater/UpdaterApplication.kt
 +++ b/app/src/main/java/org/lineageos/updater/UpdaterApplication.kt
 @@ -28,7 +28,7 @@ class UpdaterApplication : Application() {
@@ -547,6 +582,14 @@ index f8fd572136a66e5b8e867543e8c0217d429b9081..9cdb94cd6281df28c1ab036820c54be1
      }
      val networkMonitor by lazy { NetworkMonitor(applicationContext, coroutineScope) }
      val notificationHelper by lazy { NotificationHelper(applicationContext) }
+@@ -40,6 +40,7 @@ class UpdaterApplication : Application() {
+             notificationHelper = notificationHelper,
+             networkDataSource = networkDataSource,
+             localDataSource = localDataSource,
++            preferences = userPreferencesRepository,
+         )
+     }
+ 
 diff --git a/app/src/main/java/org/lineageos/updater/controller/ABUpdateInstaller.java b/app/src/main/java/org/lineageos/updater/controller/ABUpdateInstaller.java
 index b012b2d484af664f237416626c2d0fadd1a61d9a..4708111a0cf8651854e02bad94bc84fee3b38a85 100644
 --- a/app/src/main/java/org/lineageos/updater/controller/ABUpdateInstaller.java
@@ -1067,11 +1110,116 @@ index 194dc020db63ed4252c8e5a47ae3d9a361bf5ac5..6276ad519f0d703fed92f3b4e2edfcb9
 +        const val LOCAL_INCREMENTAL = "local-incremental"
      }
  }
+diff --git a/app/src/main/java/org/lineageos/updater/data/UpdatesRepository.kt b/app/src/main/java/org/lineageos/updater/data/UpdatesRepository.kt
+index 40aa2d1d712695da52f169b0c042c46a2b9c230a..3af68e463226a56023fc67e6f9aef2356542c6fe 100644
+--- a/app/src/main/java/org/lineageos/updater/data/UpdatesRepository.kt
++++ b/app/src/main/java/org/lineageos/updater/data/UpdatesRepository.kt
+@@ -10,11 +10,13 @@ import kotlinx.coroutines.Dispatchers
+ import kotlinx.coroutines.flow.Flow
+ import kotlinx.coroutines.withContext
+ import kotlinx.serialization.SerializationException
++import org.lineageos.updater.controller.UpdaterController
+ import org.lineageos.updater.data.source.local.UpdatesLocalDataSource
+ import org.lineageos.updater.data.source.network.UpdatesNetworkDataSource
+ import org.lineageos.updater.data.source.network.toUpdate
+ import org.lineageos.updater.deviceinfo.DeviceInfoUtils
+ import org.lineageos.updater.notifications.NotificationHelper
++import org.lineageos.updater.util.BlockSource
+ import org.lineageos.updater.util.NetworkMonitor
+ import java.io.IOException
+ 
+@@ -25,6 +27,7 @@ class UpdatesRepository(
+     private val notificationHelper: NotificationHelper,
+     private val networkDataSource: UpdatesNetworkDataSource,
+     private val localDataSource: UpdatesLocalDataSource,
++    private val preferences: UserPreferencesRepository,
+ ) {
+     fun observeLocalUpdates(): Flow<List<Update>> = localDataSource.observeUpdates()
+ 
+@@ -41,10 +44,15 @@ class UpdatesRepository(
+         if (!networkMonitor.currentNetworkState.isOnline) return null
+ 
+         val networkUpdates = withContext(Dispatchers.IO) {
+-            networkDataSource.fetchUpdates().map { it.toUpdate() }.filter { filterUpdates(it) }
++            val feed = networkDataSource.fetchUpdates()
++            val source = if (preferences.getFullPackagesOnly()) null else BlockSource.installed()
++            feed.map { it.toUpdate(source) }.filter { filterUpdates(it) }
+         }
+ 
+-        if (networkUpdates.isEmpty()) return System.currentTimeMillis()
++        // An offer change must not remove a transfer, verification or install in progress.
++        if (networkUpdates.isEmpty() || UpdaterController.hasActiveWork()) {
++            return System.currentTimeMillis()
++        }
+ 
+         val networkIds = networkUpdates.map { it.downloadId }.toSet()
+ 
+@@ -72,7 +80,7 @@ class UpdatesRepository(
+             // Delete temp files and DB entries for updates no longer advertised by the server.
+             localUpdates.values.filter {
+                 it.downloadId !in networkIds && it.downloadId != Update.LOCAL_ID &&
+-                        it.downloadUrl != null
++                        it.downloadUrl != null && !UpdaterController.hasActiveWork()
+             }.forEach {
+                 it.file?.delete()
+                 localDataSource.removeUpdate(it.downloadId)
+diff --git a/app/src/main/java/org/lineageos/updater/data/UserPreferencesRepository.kt b/app/src/main/java/org/lineageos/updater/data/UserPreferencesRepository.kt
+index d4b71baf03b1ee559ca4e6a7ed0ed2ed70b139aa..29c772ea007b66f5ac4c38fbd23a383b4e6cb3c7 100644
+--- a/app/src/main/java/org/lineageos/updater/data/UserPreferencesRepository.kt
++++ b/app/src/main/java/org/lineageos/updater/data/UserPreferencesRepository.kt
+@@ -38,6 +38,7 @@ private object UserPreferencesKeys {
+     val CHECK_INTERVAL = stringPreferencesKey("check_interval")
+     val METERED_NETWORK_WARNING = booleanPreferencesKey("metered_network_warning")
+     val PERIODIC_CHECK_ENABLED = booleanPreferencesKey("periodic_check_enabled")
++    val FULL_PACKAGES_ONLY = booleanPreferencesKey("full_packages_only")
+     val STREAM_UPDATES = booleanPreferencesKey("stream_updates")
+ }
+ 
+@@ -112,6 +113,16 @@ class UserPreferencesRepository(context: Context) {
+         }
+     }
+ 
++    val fullPackagesOnlyFlow: Flow<Boolean> = userPreferencesFlow.map { preferences ->
++        preferences[UserPreferencesKeys.FULL_PACKAGES_ONLY] ?: false
++    }
++
++    suspend fun getFullPackagesOnly(): Boolean = fullPackagesOnlyFlow.first()
++
++    suspend fun setFullPackagesOnly(value: Boolean) {
++        userPreferences.edit { it[UserPreferencesKeys.FULL_PACKAGES_ONLY] = value }
++    }
++
+     val streamUpdatesFlow: Flow<Boolean> = userPreferencesFlow.map { preferences ->
+         preferences[UserPreferencesKeys.STREAM_UPDATES] ?: true
+     }
 diff --git a/app/src/main/java/org/lineageos/updater/data/source/network/NetworkUpdate.kt b/app/src/main/java/org/lineageos/updater/data/source/network/NetworkUpdate.kt
-index 8e2ff5b38f75c22d3ab6290ea59d107842420435..ea1683612d6a10fe1a845a839802e9990118b57e 100644
+index 8e2ff5b38f75c22d3ab6290ea59d107842420435..e3e6e87d5c7ecba3c9c3721a82bdbf84b159b62e 100644
 --- a/app/src/main/java/org/lineageos/updater/data/source/network/NetworkUpdate.kt
 +++ b/app/src/main/java/org/lineageos/updater/data/source/network/NetworkUpdate.kt
-@@ -32,6 +32,7 @@ data class NetworkUpdate(
+@@ -10,7 +10,13 @@ package org.lineageos.updater.data.source.network
+ import kotlinx.serialization.ExperimentalSerializationApi
+ import kotlinx.serialization.SerialName
+ import kotlinx.serialization.Serializable
++import java.net.URI
++import kotlinx.serialization.json.Json
++import kotlinx.serialization.json.JsonArray
++import kotlinx.serialization.json.JsonElement
+ import kotlinx.serialization.json.JsonIgnoreUnknownKeys
++import kotlinx.serialization.json.decodeFromJsonElement
++import org.lineageos.updater.util.BlockSource
+ import org.lineageos.updater.data.Update
+ import org.lineageos.updater.misc.Constants
+ 
+@@ -26,12 +32,16 @@ data class NetworkUpdate(
+     @SerialName("files") val files: List<NetworkUpdateFile>,
+     @SerialName("type") val type: String,
+     @SerialName("version") val version: String,
++    // Decode the optional section independently. Old feeds and broken optional
++    // entries must continue to offer the full download in files[0].
++    @SerialName("incrementals") val incrementals: JsonElement? = null,
+ )
+ 
+ @Suppress("PROVIDED_RUNTIME_TOO_LOW")
  @Serializable
  @JsonIgnoreUnknownKeys
  data class NetworkUpdateFile(
@@ -1079,7 +1227,86 @@ index 8e2ff5b38f75c22d3ab6290ea59d107842420435..ea1683612d6a10fe1a845a839802e999
      // @SerialName("date") val date: String? = null,
      // @SerialName("datetime") val datetime: Long? = null,
      @SerialName("filename") val filename: String,
-@@ -68,6 +69,7 @@ fun NetworkUpdate.toUpdate(): Update {
+@@ -60,14 +70,84 @@ private fun String.parsePackageFileRanges() =
+         )
+     }
+ 
+-fun NetworkUpdate.toUpdate(): Update {
+-    val file = files[0]
++@Suppress("PROVIDED_RUNTIME_TOO_LOW")
++@Serializable
++private data class IncrementalOffer(
++    val format: String,
++    @SerialName("pre_device") val device: String,
++    @SerialName("pre_build") val fingerprint: String,
++    @SerialName("pre_build_incremental") val incremental: String,
++    @SerialName("pre_timestamp") val sourceTimestamp: Long,
++    @SerialName("post_build") val targetFingerprint: String,
++    @SerialName("post_build_incremental") val targetIncremental: String,
++    @SerialName("post_timestamp") val targetTimestamp: Long,
++    @SerialName("full_sha256") val fullHash: String,
++    val file: NetworkUpdateFile,
++)
++
++private val SHA256_PATTERN = Regex("[a-f0-9]{64}")
++private val deltaName = Regex("[A-Za-z0-9][A-Za-z0-9._-]{0,165}-incremental-ota\\.zip")
++
++private fun NetworkUpdateFile.validRanges(): Boolean {
++    val entries = otaPropertyFiles?.split(",") ?: return false
++    if (entries.size != 2) return false
++    var end = 0L
++    return entries.zip(listOf("metadata", "metadata.pb")).all { (entry, name) ->
++        val parts = entry.trim().split(':')
++        if (parts.size != 3 || parts[0] != name) return@all false
++        val offset = parts[1].toLongOrNull() ?: return@all false
++        val length = parts[2].toLongOrNull() ?: return@all false
++        if (offset <= end || length !in 1L..65536L || offset > size - length) return@all false
++        end = offset + length
++        true
++    }
++}
++
++private fun NetworkUpdateFile.matchesFull(full: NetworkUpdateFile): Boolean {
++    if (size <= 0 || size >= full.size || !sha256.matches(SHA256_PATTERN) ||
++        sha256 == full.sha256 || filename == full.filename || !deltaName.matches(filename) ||
++        osSdkLevel != full.osSdkLevel || osPatchLevel != full.osPatchLevel || !validRanges()
++    ) return false
++    val original = URI(full.url)
++    val replacement = URI(url)
++    return original.scheme == "https" && replacement.scheme == "https" &&
++        original.host != null && replacement.host == original.host && replacement.port == original.port &&
++        replacement.rawUserInfo == null && replacement.rawFragment == null &&
++        replacement.normalize() == replacement && replacement != original &&
++        replacement.rawPath.split('/').count { it == filename } == 1
++}
++
++internal fun NetworkUpdate.selectFile(source: BlockSource?): NetworkUpdateFile {
++    val full = files.first()
++    val offers = incrementals as? JsonArray ?: return full
++    if (source == null || offers.size !in 1..16 || !SHA256_PATTERN.matches(full.sha256) ||
++        !source.supports(datetime, full.osSdkLevel, full.osPatchLevel)
++    ) return full
++
++    return runCatching {
++        val offer = offers.map { Json.decodeFromJsonElement<IncrementalOffer>(it) }
++            .singleOrNull {
++                source.matches(it.device, it.fingerprint, it.incremental, it.sourceTimestamp)
++            } ?: return full
++        if (offer.format != "tb132fu-block-v1" || offer.fullHash != full.sha256 ||
++            offer.targetTimestamp != datetime || offer.targetIncremental == source.incremental ||
++            !BlockSource.validIdentity(offer.targetFingerprint, offer.targetIncremental) ||
++            !offer.file.matchesFull(full)
++        ) return full
++        // Only the full release selects the notes link.
++        offer.file.copy(changelogUrl = full.changelogUrl)
++    }.getOrDefault(full)
++}
++
++internal fun NetworkUpdate.toUpdate(source: BlockSource? = null): Update {
++    val file = selectFile(source)
+     val packageFileRanges = file.otaPropertyFiles?.parsePackageFileRanges().orEmpty()
+     val payloadMetadataRange = packageFileRanges[Constants.AB_PAYLOAD_METADATA_PATH]
+     val payloadRange = packageFileRanges[Constants.AB_PAYLOAD_BIN_PATH]
      val payloadPropertiesRange = packageFileRanges[Constants.AB_PAYLOAD_PROPERTIES_PATH]
  
      return Update(
@@ -1203,7 +1430,7 @@ index 47489ac3ff3d643f3e85cce31484883221bbd994..2741b33979436e9d3af7526b38cb79dd
          val intent = PendingIntent.getActivity(
              appContext, 0,
 diff --git a/app/src/main/java/org/lineageos/updater/preferences/PreferencesScreen.kt b/app/src/main/java/org/lineageos/updater/preferences/PreferencesScreen.kt
-index 4f3a2a4fab62288d93019f66287ffd5ef3380adc..168f92e5c39cd11621ae239f37b4b072f6b64e65 100644
+index 4f3a2a4fab62288d93019f66287ffd5ef3380adc..d82a639e47abf941c10fb84ab81ca6c7bbf95c53 100644
 --- a/app/src/main/java/org/lineageos/updater/preferences/PreferencesScreen.kt
 +++ b/app/src/main/java/org/lineageos/updater/preferences/PreferencesScreen.kt
 @@ -28,7 +28,6 @@ import org.lineageos.updater.UpdaterApplication
@@ -1214,7 +1441,7 @@ index 4f3a2a4fab62288d93019f66287ffd5ef3380adc..168f92e5c39cd11621ae239f37b4b072
  import java.io.File
  
  @Composable
-@@ -36,26 +35,20 @@ fun PreferencesScreen() {
+@@ -36,27 +35,22 @@ fun PreferencesScreen() {
      val context = LocalContext.current
      val application = remember(context) { context.applicationContext as UpdaterApplication }
      val repository = application.userPreferencesRepository
@@ -1240,10 +1467,15 @@ index 4f3a2a4fab62288d93019f66287ffd5ef3380adc..168f92e5c39cd11621ae239f37b4b072
 -        batteryMonitor.currentBatteryState
 -    )
      val autoDelete by repository.autoDeleteFlow.collectAsStateWithLifecycle(true)
++    val fullPackagesOnly by repository.fullPackagesOnlyFlow.collectAsStateWithLifecycle(false)
      val streamUpdates by repository.streamUpdatesFlow.collectAsStateWithLifecycle(true)
      val checkInterval by repository.checkIntervalFlow.collectAsStateWithLifecycle(CheckInterval.default)
-@@ -69,8 +62,6 @@ private fun PreferencesContent(
+     val meteredNetworkWarning by repository.meteredNetworkWarningFlow.collectAsStateWithLifecycle(
+@@ -67,10 +61,9 @@ private fun PreferencesContent(
+ 
+     val autoUpdatesCheckSummary = stringResource(R.string.menu_auto_updates_check_summary)
      val autoDeleteUpdatesSummary = stringResource(R.string.menu_auto_delete_updates_summary)
++    val fullPackagesSummary = stringResource(R.string.pure_pixel_full_packages_summary)
      val streamUpdatesSummary = stringResource(R.string.menu_stream_updates_summary)
      val meteredNetworkWarningSummary = stringResource(R.string.menu_metered_network_warning_summary)
 -    val abPerfModeSummary = stringResource(R.string.menu_ab_perf_mode_summary)
@@ -1251,7 +1483,23 @@ index 4f3a2a4fab62288d93019f66287ffd5ef3380adc..168f92e5c39cd11621ae239f37b4b072
      val updateRecoverySummary = stringResource(R.string.menu_update_recovery_summary)
      val selectedCheckInterval = remember(checkInterval) {
          object : IntState {
-@@ -143,24 +134,6 @@ private fun PreferencesContent(
+@@ -124,6 +117,15 @@ private fun PreferencesContent(
+                 }
+             })
+         } else {
++            SwitchPreference(object : SwitchPreferenceModel {
++                override val title = stringResource(R.string.pure_pixel_full_packages)
++                override val summary = { fullPackagesSummary }
++                override val checked = { fullPackagesOnly }
++                override val onCheckedChange: (Boolean) -> Unit = { value ->
++                    coroutineScope.launch { repository.setFullPackagesOnly(value) }
++                }
++            })
++
+             SwitchPreference(object : SwitchPreferenceModel {
+                 override val title = stringResource(R.string.menu_auto_delete_updates)
+                 override val summary = { autoDeleteUpdatesSummary }
+@@ -143,24 +145,6 @@ private fun PreferencesContent(
              }
          })
  
@@ -1359,7 +1607,7 @@ index 8c0ab12dc77a3a51db9ca3bf1a4b4cd2c696a6ac..5851d5ad2ca6f636dc29182ca6bfcc50
              buildDate,
          )
 diff --git a/app/src/main/java/org/lineageos/updater/updates/state/UpdateItemStateMapper.kt b/app/src/main/java/org/lineageos/updater/updates/state/UpdateItemStateMapper.kt
-index 1b97368a411c14eda3ea7ab897e33f110ae9a7c2..a25703db543fdee64083ae75eaf46a8d0c1959ab 100644
+index 1b97368a411c14eda3ea7ab897e33f110ae9a7c2..74e205935180bc74960b8aadbc346374925b5aa8 100644
 --- a/app/src/main/java/org/lineageos/updater/updates/state/UpdateItemStateMapper.kt
 +++ b/app/src/main/java/org/lineageos/updater/updates/state/UpdateItemStateMapper.kt
 @@ -151,7 +151,9 @@ class UpdateItemStateMapper(
@@ -1382,14 +1630,21 @@ index 1b97368a411c14eda3ea7ab897e33f110ae9a7c2..a25703db543fdee64083ae75eaf46a8d
                  update.version,
              ),
              status = state.titleRes?.let { context.getString(it) } ?: "",
-@@ -191,6 +193,7 @@ class UpdateItemStateMapper(
+@@ -191,7 +193,13 @@ class UpdateItemStateMapper(
              installNote = when (state.installBlockedReason) {
                  InstallUtils.BlockedReason.DOWNGRADE -> R.string.list_downgrade_blocked
                  InstallUtils.BlockedReason.VERSION_UNSUPPORTED -> R.string.list_major_upgrade_recovery_install
+-                InstallUtils.BlockedReason.NONE -> R.string.list_full_install
 +                InstallUtils.BlockedReason.MANUAL_INSTALL_REQUIRED -> R.string.list_manual_install_required
-                 InstallUtils.BlockedReason.NONE -> R.string.list_full_install
++                InstallUtils.BlockedReason.NONE ->
++                    if (update.isIncremental) {
++                        R.string.pure_pixel_incremental_install
++                    } else {
++                        R.string.list_full_install
++                    }
              },
              progress = progress,
+             actions = actions,
 diff --git a/app/src/main/java/org/lineageos/updater/updates/state/UpdateOperationState.kt b/app/src/main/java/org/lineageos/updater/updates/state/UpdateOperationState.kt
 index 0d8d3eb3dc69dd98afaefee6f93929ff9c22b895..c31ecb31df652e3d1d1c0d5ca10b9d2e3431f082 100644
 --- a/app/src/main/java/org/lineageos/updater/updates/state/UpdateOperationState.kt
@@ -1873,7 +2128,7 @@ index b4f696a568376d4e57a9e608d5169eb6fb24919d..54b671c0c761a6ca8b5d1f60affe23f9
 +    <string name="menu_downloads_url" translatable="false">https://sourceforge.net/projects/purepixel17-tb132fu/files/</string>
  </resources>
 diff --git a/app/src/main/res/values/strings.xml b/app/src/main/res/values/strings.xml
-index df56e15283e927c3147e62f2d6d450d3249e7e70..ccdad1f2326efb20230aef619b2f037f17a10396 100644
+index df56e15283e927c3147e62f2d6d450d3249e7e70..19246c64ec35e57eb7c25e08bf1be970e8049114 100644
 --- a/app/src/main/res/values/strings.xml
 +++ b/app/src/main/res/values/strings.xml
 @@ -4,7 +4,7 @@
@@ -1908,7 +2163,14 @@ index df56e15283e927c3147e62f2d6d450d3249e7e70..ccdad1f2326efb20230aef619b2f037f
  
      <string name="verification_failed_notification">Verification failed</string>
      <string name="verifying_download_notification">Verifying update</string>
-@@ -91,7 +91,7 @@
+@@ -87,11 +87,14 @@
+     <string name="pref_category_download_install">Download and installation</string>
+     <string name="menu_auto_delete_updates">Auto-delete updates</string>
+     <string name="menu_auto_delete_updates_summary">Remove downloaded updates after installation</string>
++    <string name="pure_pixel_full_packages">Always download full updates</string>
++    <string name="pure_pixel_full_packages_summary">Check for updates again to get the full package. Leave this off to use a smaller download when one matches your installed build.</string>
++    <string name="pure_pixel_incremental_install">Incremental update for your current build. For the full download, turn on Always download full updates in preferences and check again.</string>
+     <string name="menu_stream_updates">Stream online updates</string>
      <string name="menu_stream_updates_summary">Install updates while downloading. Disable to save update packages for export.</string>
      <string name="menu_delete_update">Delete</string>
      <string name="menu_export_update">Export update</string>
@@ -1917,7 +2179,7 @@ index df56e15283e927c3147e62f2d6d450d3249e7e70..ccdad1f2326efb20230aef619b2f037f
      <string name="menu_view_downloads">View on <xliff:g id="brand_name" example="LineageOS">%1$s</xliff:g> Downloads</string>
      <string name="menu_metered_network_warning">Metered network warning</string>
      <string name="menu_metered_network_warning_summary">Warn before downloading over mobile data</string>
-@@ -112,27 +112,33 @@
+@@ -112,27 +115,33 @@
      <string name="header_android_version">Android <xliff:g id="version" example="16">%1$s</xliff:g></string>
  
      <!-- Banner -->
@@ -1957,7 +2219,7 @@ index df56e15283e927c3147e62f2d6d450d3249e7e70..ccdad1f2326efb20230aef619b2f037f
      <string name="list_downgrade_blocked">This build is older than the installed system and cannot be applied.</string>
      <string name="list_download_progress_newer"><xliff:g id="filesize_without_unit" example="12.2">%1$s</xliff:g> of <xliff:g id="filesize_without_unit" example="310 MB">%2$s</xliff:g></string>
      <string name="list_download_progress_eta_newer"><xliff:g id="filesize_without_unit" example="12.2">%1$s</xliff:g> of <xliff:g id="filesize_without_unit" example="310 MB">%2$s</xliff:g> (<xliff:g id="eta" example="3 minutes left">%3$s</xliff:g>)</string>
-@@ -174,7 +180,7 @@
+@@ -174,7 +183,7 @@
  
      <string name="blocked_update_dialog_title">Update blocked</string>
      <string name="blocked_update_dialog_message">This update cannot be installed using the updater app.  Please read <xliff:g id="info_url">%1$s</xliff:g> for more information.</string>
