@@ -917,7 +917,7 @@ index 76b4b3e2603c5edc4f0c8a4abddef5a73d3627e5..085cf621ffeacd2bb9a27d6b814a2be2
              snapshot.borderSettings.strokeWidth > 0 ||
              !snapshot.boxShadowSettings.boxShadows.empty() || snapshot.renderCommandBufferFrameId ||
 diff --git a/services/surfaceflinger/FrontEnd/RequestedLayerState.cpp b/services/surfaceflinger/FrontEnd/RequestedLayerState.cpp
-index 1452206ce7fbf85e53710b12321263d1ee07ccb7..53c4298a6646f011357d0f14e97a7d9b3983f442 100644
+index 1452206ce7fbf85e53710b12321263d1ee07ccb7..140e3186294752600cd070f58351be40462d2cf9 100644
 --- a/services/surfaceflinger/FrontEnd/RequestedLayerState.cpp
 +++ b/services/surfaceflinger/FrontEnd/RequestedLayerState.cpp
 @@ -17,11 +17,18 @@
@@ -939,15 +939,14 @@ index 1452206ce7fbf85e53710b12321263d1ee07ccb7..53c4298a6646f011357d0f14e97a7d9b
  #include <scheduler/Fps.h>
  
  #include <gui/OoprQueue.h>
-@@ -35,6 +42,67 @@ using ftl::Flags;
+@@ -35,6 +42,79 @@ using ftl::Flags;
  using namespace ftl::flag_operators;
  
  namespace {
 +// SurfaceView changes its parent scale and its child's destination together.
-+// With FREEZE the old EGL buffer ignores that destination. If the view switches
-+// resolution before the replacement buffer arrives, it briefly exposes the
-+// black backing layer on growth or cuts off the picture on shrink. Only bridge
-+// a previously matched, opaque SDR surface while its old size is still active.
++// FREEZE normally ignores that destination. The producer can switch sizes
++// either before or after the view's layout transaction. During that interval
++// use the active buffer and the current destination, whichever arrived first.
 +// Never relax BLAST's buffer admission or retain a buffer across a release.
 +bool fitPendingSurfaceViewResize(const RequestedLayerState& layer, const Rect& previousFrame,
 +                                 uint32_t oldWidth, uint32_t oldHeight,
@@ -958,17 +957,30 @@ index 1452206ce7fbf85e53710b12321263d1ee07ccb7..53c4298a6646f011357d0f14e97a7d9b
 +            layer_state_t::eLayerOpaque | layer_state_t::eIgnoreDestinationFrame;
 +    if (!buffer || layer.flags != requiredFlags || layer.parentId == UNASSIGNED_LAYER_ID ||
 +        dst.left != 0 || dst.top != 0 || dst.right <= 0 || dst.bottom <= 0 || !oldWidth ||
-+        !oldHeight || oldWidth != buffer->getWidth() || oldHeight != buffer->getHeight() ||
++        !oldHeight ||
 +        (update.what & (layer_state_t::eProducerDisconnect | layer_state_t::eReparent))) {
 +        return false;
 +    }
-+    const Rect active(oldWidth, oldHeight);
-+    if (dst == active || (!layer.fitPendingResize && previousFrame != active)) return false;
++    const Rect active(buffer->getWidth(), buffer->getHeight());
++    if (dst == active) return false;
++
++    const Rect previousBuffer(oldWidth, oldHeight);
++    if (active != previousBuffer) {
++        // A new buffer can reach the child while its parent still uses the
++        // previous frame's scale. Require a previously aligned pair. Do not
++        // infer a resize from an unrelated replacement in an existing gap.
++        if (!(update.what & layer_state_t::eBufferChanged) || previousFrame != previousBuffer ||
++            dst != previousFrame) {
++            return false;
++        }
++    } else if (!layer.fitPendingResize && previousFrame != active) {
++        return false;
++    }
 +
 +    // The same race occurs between lower renditions without going through
 +    // QHD. Restrict it to the tested landscape video range. Allow a pixel
 +    // of rounding in the smaller rendition (for example 854x480).
-+    const int64_t w = oldWidth, h = oldHeight;
++    const int64_t w = active.right, h = active.bottom;
 +    const int64_t dstW = dst.right, dstH = dst.bottom;
 +    const auto isVideoSize = [](int64_t width, int64_t height) {
 +        return height >= 480 && height <= 1440 && width <= 2560 &&
@@ -1007,7 +1019,7 @@ index 1452206ce7fbf85e53710b12321263d1ee07ccb7..53c4298a6646f011357d0f14e97a7d9b
  std::string layerIdsToString(const std::vector<uint32_t>& layerIds) {
      std::stringstream stream;
      stream << "{";
-@@ -157,6 +225,7 @@ RequestedLayerState::RequestedLayerState(const LayerCreationArgs& args)
+@@ -157,6 +237,7 @@ RequestedLayerState::RequestedLayerState(const LayerCreationArgs& args)
  void RequestedLayerState::merge(const ResolvedComposerState& resolvedComposerState) {
      bool transformWasValid = transformIsValid;
      const uint32_t oldFlags = flags;
@@ -1015,7 +1027,7 @@ index 1452206ce7fbf85e53710b12321263d1ee07ccb7..53c4298a6646f011357d0f14e97a7d9b
      const half oldAlpha = color.a;
      const bool hadBuffer = externalTexture != nullptr;
      uint64_t oldFramenumber = hadBuffer ? bufferData->frameNumber : 0;
-@@ -217,9 +286,26 @@ void RequestedLayerState::merge(const ResolvedComposerState& resolvedComposerSta
+@@ -217,15 +298,34 @@ void RequestedLayerState::merge(const ResolvedComposerState& resolvedComposerSta
          changes |= RequestedLayerState::Changes::Content;
      }
  
@@ -1028,6 +1040,7 @@ index 1452206ce7fbf85e53710b12321263d1ee07ccb7..53c4298a6646f011357d0f14e97a7d9b
 +          layer_state_t::eSidebandStreamChanged))) {
 +        videoFrameId = 0;
 +    }
++    bool resizedBuffer = false;
      if (clientState.what & layer_state_t::eBufferChanged) {
          externalTexture = resolvedComposerState.externalTexture;
          const bool hasBuffer = externalTexture != nullptr;
@@ -1042,11 +1055,19 @@ index 1452206ce7fbf85e53710b12321263d1ee07ccb7..53c4298a6646f011357d0f14e97a7d9b
          if (hasBuffer || hasBuffer != hadBuffer) {
              changes |= RequestedLayerState::Changes::Buffer;
              uint32_t newBufferWidth, newBufferHeight;
-@@ -417,6 +503,16 @@ void RequestedLayerState::merge(const ResolvedComposerState& resolvedComposerSta
+             getBufferDimensions(newBufferWidth, newBufferHeight);
+             const ui::Size newBufferSize(newBufferWidth, newBufferHeight);
+             if (oldBufferSize != newBufferSize) {
++                resizedBuffer = hadBuffer && hasBuffer;
+                 changes |= RequestedLayerState::Changes::BufferSize;
+                 changes |= RequestedLayerState::Changes::Geometry;
+             }
+@@ -417,6 +517,17 @@ void RequestedLayerState::merge(const ResolvedComposerState& resolvedComposerSta
          changes |= RequestedLayerState::Changes::PostProcess;
      }
  
-+    if (fitPendingResize || (clientState.what & layer_state_t::eDestinationFrameChanged)) {
++    if (fitPendingResize || (clientState.what & layer_state_t::eDestinationFrameChanged) ||
++        resizedBuffer) {
 +        const bool fit = fitPendingSurfaceViewResize(*this, previousFrame, oldBufferWidth,
 +                                                     oldBufferHeight, clientState);
 +        if (fit != fitPendingResize) {
@@ -1059,7 +1080,7 @@ index 1452206ce7fbf85e53710b12321263d1ee07ccb7..53c4298a6646f011357d0f14e97a7d9b
      // We can't just check requestedTransform here because LayerSnapshotBuilder uses
      // getTransform which reads destinationFrame or buffer dimensions.
      // Display rotation does not affect validity so just use ROT_0.
-@@ -460,7 +556,8 @@ ui::Size RequestedLayerState::getUnrotatedBufferSize(uint32_t displayRotationFla
+@@ -460,7 +571,8 @@ ui::Size RequestedLayerState::getUnrotatedBufferSize(uint32_t displayRotationFla
  }
  
  ui::Transform RequestedLayerState::getTransform(uint32_t displayRotationFlags) const {
@@ -1407,7 +1428,7 @@ index 9ca23b8cfbbb1aab498a3b035c7054e22839e530..8c43ce9e033538dba1c287cb6080bb37
                                                    flushState.firstTransaction) &&
                              layer->isSimpleBufferUpdate(s);
 diff --git a/services/surfaceflinger/tests/unittests/LayerLifecycleManagerTest.cpp b/services/surfaceflinger/tests/unittests/LayerLifecycleManagerTest.cpp
-index 9e737fbdd1aaf7b56923313e055ebdd27bc0dc41..1d105926ca6c29e1c75be8d97c5f6d9da976c3be 100644
+index 9e737fbdd1aaf7b56923313e055ebdd27bc0dc41..d72cd1240bc154263fe890d0c0beee2c1c7e9761 100644
 --- a/services/surfaceflinger/tests/unittests/LayerLifecycleManagerTest.cpp
 +++ b/services/surfaceflinger/tests/unittests/LayerLifecycleManagerTest.cpp
 @@ -18,6 +18,8 @@
@@ -1419,7 +1440,7 @@ index 9e737fbdd1aaf7b56923313e055ebdd27bc0dc41..1d105926ca6c29e1c75be8d97c5f6d9d
  #include <ftl/initializer_list.h>
  #include <renderengine/mock/FakeExternalTexture.h>
  #include <ui/LayerStack.h>
-@@ -1105,6 +1107,137 @@ TEST_F(LayerLifecycleManagerTest, layerSecureChangesSetsVisibilityChangeFlag) {
+@@ -1105,6 +1107,187 @@ TEST_F(LayerLifecycleManagerTest, layerSecureChangesSetsVisibilityChangeFlag) {
      mLifecycleManager.commitChanges();
  }
  
@@ -1498,6 +1519,56 @@ index 9e737fbdd1aaf7b56923313e055ebdd27bc0dc41..1d105926ca6c29e1c75be8d97c5f6d9d
 +    expectCoverage(hd);
 +    submit(1920, 1080, 8);
 +    mLifecycleManager.commitChanges();
++    // The producer can deliver multiple buffers before the parent scale
++    // and the child's destination catch up. Keep using the current layout
++    // for each of them, including when returning to a larger picture.
++    for (uint64_t frame = 9; frame <= 11; ++frame) {
++        submit(854, 480, frame);
++        EXPECT_TRUE(layer->fitPendingResize);
++        EXPECT_EQ(sd, layer->getBufferCrop());
++        expectCoverage(hd);
++        mLifecycleManager.commitChanges();
++    }
++    setDestinationFrame(id, sd);
++    EXPECT_FALSE(layer->fitPendingResize);
++    expectCoverage(sd);
++    mLifecycleManager.commitChanges();
++    submit(1920, 1080, 12);
++    EXPECT_TRUE(layer->fitPendingResize);
++    EXPECT_EQ(hd, layer->getBufferCrop());
++    expectCoverage(sd);
++    mLifecycleManager.commitChanges();
++    setDestinationFrame(id, hd);
++    EXPECT_FALSE(layer->fitPendingResize);
++    expectCoverage(hd);
++    mLifecycleManager.commitChanges();
++
++    // Cancellation without a layout update. A different aspect ratio or
++    // a third size in an unresolved transaction must not enable scaling.
++    submit(2560, 1440, 13);
++    EXPECT_TRUE(layer->fitPendingResize);
++    expectCoverage(hd);
++    submit(1920, 1080, 14);
++    EXPECT_FALSE(layer->fitPendingResize);
++    expectCoverage(hd);
++    submit(1280, 800, 15);
++    EXPECT_FALSE(layer->fitPendingResize);
++    expectCoverage(Rect(1280, 800));
++    submit(1280, 720, 16);
++    EXPECT_FALSE(layer->fitPendingResize);
++    expectCoverage(small);
++    submit(1920, 1080, 17);
++    expectCoverage(hd);
++    submit(854, 480, 18);
++    EXPECT_TRUE(layer->fitPendingResize);
++    submit(2560, 1440, 19);
++    EXPECT_FALSE(layer->fitPendingResize);
++    expectCoverage(qhd);
++    submit(1920, 1080, 20);
++    EXPECT_FALSE(layer->fitPendingResize);
++    expectCoverage(hd);
++    mLifecycleManager.commitChanges();
++
 +    // Only compare in the effective dataspace. Preserve the producer's
 +    // original tag, and stop bridging immediately if it changes to P3.
 +    EXPECT_EQ(ui::Dataspace::UNKNOWN, layer->dataspace);

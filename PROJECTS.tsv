@@ -2,7 +2,7 @@ project	upstream	base_revision	qualified_topic_head	qualified_tree	patch
 build/release	https://android.googlesource.com/platform/build/release	1dd4bb079b8d31788dded6bb16758b868944e225	-	3531f1d0e3c56ffe18ebfc5d87b5ea112a81e04d	patches/01-build-release.patch
 build/soong	https://android.googlesource.com/platform/build/soong	dd2b84ae971545ef09410d658e19cc83722e4c9a	-	e8ed5f74434a1db9f44ab7b88cf99ba5729e598c	patches/02-build-soong.patch
 frameworks/base	https://android.googlesource.com/platform/frameworks/base	008444ab4b0b846a884dcbe6de97d8d5cd4e7451	-	65b93712321e4eba2872796216758b5bc85c2594	patches/03-frameworks-base.patch
-frameworks/native	https://android.googlesource.com/platform/frameworks/native	593e3052380a5890d9c5fcefcda1e7275f6a2c01	-	e21f52a3e98fd553dd76e04d9394f05d079a4cfc	patches/04-frameworks-native.patch
+frameworks/native	https://android.googlesource.com/platform/frameworks/native	593e3052380a5890d9c5fcefcda1e7275f6a2c01	-	c3af7b9c2496ec1ca2717b194fbbceb12931a901	patches/04-frameworks-native.patch
 hardware/interfaces	https://android.googlesource.com/platform/hardware/interfaces	ad6c3f901a7d9bcd7129c59c6b2bd59348c8e356	-	6d076f74ec9ee89181480755a4026c47c359d51c	patches/05-hardware-interfaces.patch
 kernel/configs	https://android.googlesource.com/kernel/configs	0fa04baabcdbb9583a8441936679932a81b325de	-	12b9fed31ef08d77e472c3ac56e3d8ac1fdf3fb2	patches/06-kernel-configs.patch
 packages/apps/Settings	https://android.googlesource.com/platform/packages/apps/Settings	b4105a769c098f3a9e80f4f97487cde1118c9ffd	-	60638bced73ad6e6f73c6bf54eb0b1786df108bb	patches/07-packages-apps-Settings.patch
