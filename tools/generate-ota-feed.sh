@@ -83,7 +83,7 @@ spl_pattern='^2026-08-[0-9][0-9]$'
 version=17
 qpr2=false
 case "$build" in
-    PurePixel17.2.TB132FU.R8|PurePixel17.2.TB132FU.R9|PurePixel17.2.TB132FU.R1[0-3]|PurePixel17.2.TB132FU.R14.rev4)
+    PurePixel17.2.TB132FU.R8|PurePixel17.2.TB132FU.R9|PurePixel17.2.TB132FU.R1[0-3]|PurePixel17.2.TB132FU.R14.rev5)
         qpr2=true
         ;;
     PurePixel17.2.TB132FU.*)
@@ -150,8 +150,8 @@ fi
 
 # All R14 packages use the same download name. Only the selected revision
 # can occupy that route, even when an earlier full ZIP is still available.
-if [[ "$build" == PurePixel17.2.TB132FU.R14.rev4 || "$filename" == PurePixel17.2-TB132FU-R14-* ]]; then
-    [[ "$build" == PurePixel17.2.TB132FU.R14.rev4 && "$timestamp" == 1797756850 &&
+if [[ "$build" == PurePixel17.2.TB132FU.R14.rev5 || "$filename" == PurePixel17.2-TB132FU-R14-* ]]; then
+    [[ "$build" == PurePixel17.2.TB132FU.R14.rev5 && "$timestamp" == 1797807621 &&
        "$sdk" == 37 && "$ota_type" == BLOCK ]] || {
         printf 'Wrong release for the R14 full download.\n' >&2
         exit 1
@@ -159,15 +159,15 @@ if [[ "$build" == PurePixel17.2.TB132FU.R14.rev4 || "$filename" == PurePixel17.2
     [[ "$filename" == PurePixel17.2-TB132FU-R14-K8-full-ota.zip &&
        "$device" == TB132FU && "$(property ota-required-cache)" == 0 &&
        "$(property post-build)" == "Lenovo/aosp_tb132fu/TB132FU:17/CP4A.261205.010/$build:user/release-keys" ]] || {
-        printf 'Unexpected R14 revision 4 package or identity.\n' >&2
+        printf 'Unexpected R14 revision 5 package or identity.\n' >&2
         exit 1
     }
 fi
 
 sha256=$(sha256sum "$ota" | awk '{print $1}')
 size=$(stat -c '%s' "$ota")
-if [[ "$build" == PurePixel17.2.TB132FU.R14.rev4 ]]; then
-    [[ "$sha256" == 12497779f344c472227713a906c3c9a44b0df3920f89a54428b665c06be04bec && "$size" == 2464675239 ]] || {
+if [[ "$build" == PurePixel17.2.TB132FU.R14.rev5 ]]; then
+    [[ "$sha256" == 9362cebac2b4af8c17144de9c51fc28996a7a02e05c9093ffbce38d2fe61f1f5 && "$size" == 2464625997 ]] || {
         printf 'The R14 file differs from the selected signed OTA.\n' >&2
         exit 1
     }
