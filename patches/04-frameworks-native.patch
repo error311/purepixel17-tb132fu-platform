@@ -917,7 +917,7 @@ index 76b4b3e2603c5edc4f0c8a4abddef5a73d3627e5..085cf621ffeacd2bb9a27d6b814a2be2
              snapshot.borderSettings.strokeWidth > 0 ||
              !snapshot.boxShadowSettings.boxShadows.empty() || snapshot.renderCommandBufferFrameId ||
 diff --git a/services/surfaceflinger/FrontEnd/RequestedLayerState.cpp b/services/surfaceflinger/FrontEnd/RequestedLayerState.cpp
-index 1452206ce7fbf85e53710b12321263d1ee07ccb7..b40a57038296b7875c71199fceb3fe0ae08797c2 100644
+index 1452206ce7fbf85e53710b12321263d1ee07ccb7..c837970ea43b5514726d9d76b11b24cde1e4f549 100644
 --- a/services/surfaceflinger/FrontEnd/RequestedLayerState.cpp
 +++ b/services/surfaceflinger/FrontEnd/RequestedLayerState.cpp
 @@ -17,11 +17,18 @@
@@ -939,7 +939,7 @@ index 1452206ce7fbf85e53710b12321263d1ee07ccb7..b40a57038296b7875c71199fceb3fe0a
  #include <scheduler/Fps.h>
  
  #include <gui/OoprQueue.h>
-@@ -35,6 +42,60 @@ using ftl::Flags;
+@@ -35,6 +42,65 @@ using ftl::Flags;
  using namespace ftl::flag_operators;
  
  namespace {
@@ -965,11 +965,16 @@ index 1452206ce7fbf85e53710b12321263d1ee07ccb7..b40a57038296b7875c71199fceb3fe0a
 +    const Rect active(oldWidth, oldHeight);
 +    if (dst == active || (!layer.fitPendingResize && previousFrame != active)) return false;
 +
-+    // Restrict this to the observed SD/HD to QHD path, in either direction.
-+    // Allow one pixel of rounding in the smaller rendition (e.g. 854x480).
++    // The same race occurs between lower renditions without going through
++    // QHD. Restrict it to the tested landscape video range. Allow a pixel
++    // of rounding in the smaller rendition (for example 854x480).
 +    const int64_t w = oldWidth, h = oldHeight;
 +    const int64_t dstW = dst.right, dstH = dst.bottom;
-+    if (std::max(w, dstW) != 2560 || std::max(h, dstH) != 1440 || std::min(h, dstH) < 480 ||
++    const auto isVideoSize = [](int64_t width, int64_t height) {
++        return height >= 480 && height <= 1440 && width <= 2560 &&
++                std::abs(9 * width - 16 * height) <= 9;
++    };
++    if (!isVideoSize(w, h) || !isVideoSize(dstW, dstH) ||
 +        std::abs(w * dstH - h * dstW) > std::max(h, dstH)) {
 +        return false;
 +    }
@@ -1000,7 +1005,7 @@ index 1452206ce7fbf85e53710b12321263d1ee07ccb7..b40a57038296b7875c71199fceb3fe0a
  std::string layerIdsToString(const std::vector<uint32_t>& layerIds) {
      std::stringstream stream;
      stream << "{";
-@@ -157,6 +218,7 @@ RequestedLayerState::RequestedLayerState(const LayerCreationArgs& args)
+@@ -157,6 +223,7 @@ RequestedLayerState::RequestedLayerState(const LayerCreationArgs& args)
  void RequestedLayerState::merge(const ResolvedComposerState& resolvedComposerState) {
      bool transformWasValid = transformIsValid;
      const uint32_t oldFlags = flags;
@@ -1008,7 +1013,7 @@ index 1452206ce7fbf85e53710b12321263d1ee07ccb7..b40a57038296b7875c71199fceb3fe0a
      const half oldAlpha = color.a;
      const bool hadBuffer = externalTexture != nullptr;
      uint64_t oldFramenumber = hadBuffer ? bufferData->frameNumber : 0;
-@@ -217,9 +279,26 @@ void RequestedLayerState::merge(const ResolvedComposerState& resolvedComposerSta
+@@ -217,9 +284,26 @@ void RequestedLayerState::merge(const ResolvedComposerState& resolvedComposerSta
          changes |= RequestedLayerState::Changes::Content;
      }
  
@@ -1035,7 +1040,7 @@ index 1452206ce7fbf85e53710b12321263d1ee07ccb7..b40a57038296b7875c71199fceb3fe0a
          if (hasBuffer || hasBuffer != hadBuffer) {
              changes |= RequestedLayerState::Changes::Buffer;
              uint32_t newBufferWidth, newBufferHeight;
-@@ -417,6 +496,16 @@ void RequestedLayerState::merge(const ResolvedComposerState& resolvedComposerSta
+@@ -417,6 +501,16 @@ void RequestedLayerState::merge(const ResolvedComposerState& resolvedComposerSta
          changes |= RequestedLayerState::Changes::PostProcess;
      }
  
@@ -1052,7 +1057,7 @@ index 1452206ce7fbf85e53710b12321263d1ee07ccb7..b40a57038296b7875c71199fceb3fe0a
      // We can't just check requestedTransform here because LayerSnapshotBuilder uses
      // getTransform which reads destinationFrame or buffer dimensions.
      // Display rotation does not affect validity so just use ROT_0.
-@@ -460,7 +549,8 @@ ui::Size RequestedLayerState::getUnrotatedBufferSize(uint32_t displayRotationFla
+@@ -460,7 +554,8 @@ ui::Size RequestedLayerState::getUnrotatedBufferSize(uint32_t displayRotationFla
  }
  
  ui::Transform RequestedLayerState::getTransform(uint32_t displayRotationFlags) const {
@@ -1400,7 +1405,7 @@ index 9ca23b8cfbbb1aab498a3b035c7054e22839e530..8c43ce9e033538dba1c287cb6080bb37
                                                    flushState.firstTransaction) &&
                              layer->isSimpleBufferUpdate(s);
 diff --git a/services/surfaceflinger/tests/unittests/LayerLifecycleManagerTest.cpp b/services/surfaceflinger/tests/unittests/LayerLifecycleManagerTest.cpp
-index 9e737fbdd1aaf7b56923313e055ebdd27bc0dc41..eb7cbdd0f2f7166dafb05d5d20cc1594992c2b72 100644
+index 9e737fbdd1aaf7b56923313e055ebdd27bc0dc41..5f591b1b03a8fb54858f5a487e49de0e95d15fc2 100644
 --- a/services/surfaceflinger/tests/unittests/LayerLifecycleManagerTest.cpp
 +++ b/services/surfaceflinger/tests/unittests/LayerLifecycleManagerTest.cpp
 @@ -18,6 +18,8 @@
@@ -1412,7 +1417,7 @@ index 9e737fbdd1aaf7b56923313e055ebdd27bc0dc41..eb7cbdd0f2f7166dafb05d5d20cc1594
  #include <ftl/initializer_list.h>
  #include <renderengine/mock/FakeExternalTexture.h>
  #include <ui/LayerStack.h>
-@@ -1105,6 +1107,86 @@ TEST_F(LayerLifecycleManagerTest, layerSecureChangesSetsVisibilityChangeFlag) {
+@@ -1105,6 +1107,109 @@ TEST_F(LayerLifecycleManagerTest, layerSecureChangesSetsVisibilityChangeFlag) {
      mLifecycleManager.commitChanges();
  }
  
@@ -1469,6 +1474,29 @@ index 9e737fbdd1aaf7b56923313e055ebdd27bc0dc41..eb7cbdd0f2f7166dafb05d5d20cc1594
 +    EXPECT_FALSE(layer->fitPendingResize);
 +    mLifecycleManager.commitChanges();
 +
++    // A 720p to 1080p or 480p to 720p change can expose the same edges
++    // without ever creating a QHD buffer.
++    const Rect small(1280, 720);
++    const Rect sd(854, 480);
++    setDestinationFrame(id, small);
++    expectCoverage(small);
++    submit(1280, 720, 5);
++    mLifecycleManager.commitChanges();
++    setDestinationFrame(id, sd);
++    expectCoverage(sd);
++    submit(854, 480, 6);
++    mLifecycleManager.commitChanges();
++    setDestinationFrame(id, small);
++    expectCoverage(small);
++    submit(1280, 720, 7);
++    mLifecycleManager.commitChanges();
++    setDestinationFrame(id, hd);
++    expectCoverage(hd);
++    submit(1920, 1080, 8);
++    mLifecycleManager.commitChanges();
++    setDestinationFrame(id, Rect(3840, 2160));
++    expectCoverage(hd);
++    setDestinationFrame(id, hd);
 +    setDestinationFrame(id, Rect(2560, 1536));
 +    expectCoverage(hd);
 +    setDestinationFrame(id, hd);
