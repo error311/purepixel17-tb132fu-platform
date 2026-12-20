@@ -917,7 +917,7 @@ index 76b4b3e2603c5edc4f0c8a4abddef5a73d3627e5..085cf621ffeacd2bb9a27d6b814a2be2
              snapshot.borderSettings.strokeWidth > 0 ||
              !snapshot.boxShadowSettings.boxShadows.empty() || snapshot.renderCommandBufferFrameId ||
 diff --git a/services/surfaceflinger/FrontEnd/RequestedLayerState.cpp b/services/surfaceflinger/FrontEnd/RequestedLayerState.cpp
-index 1452206ce7fbf85e53710b12321263d1ee07ccb7..c837970ea43b5514726d9d76b11b24cde1e4f549 100644
+index 1452206ce7fbf85e53710b12321263d1ee07ccb7..53c4298a6646f011357d0f14e97a7d9b3983f442 100644
 --- a/services/surfaceflinger/FrontEnd/RequestedLayerState.cpp
 +++ b/services/surfaceflinger/FrontEnd/RequestedLayerState.cpp
 @@ -17,11 +17,18 @@
@@ -939,7 +939,7 @@ index 1452206ce7fbf85e53710b12321263d1ee07ccb7..c837970ea43b5514726d9d76b11b24cd
  #include <scheduler/Fps.h>
  
  #include <gui/OoprQueue.h>
-@@ -35,6 +42,65 @@ using ftl::Flags;
+@@ -35,6 +42,67 @@ using ftl::Flags;
  using namespace ftl::flag_operators;
  
  namespace {
@@ -981,6 +981,8 @@ index 1452206ce7fbf85e53710b12321263d1ee07ccb7..c837970ea43b5514726d9d76b11b24cd
 +    // With NO_SCALE_CROP support, this flag alone no longer identifies
 +    // FREEZE. Preserve the default behavior in that configuration.
 +    static const bool isTb132fu = base::GetProperty("ro.product.vendor.device", "") == "TB132FU";
++    // The requested dataspace may still be UNKNOWN here. Test the same
++    // effective dataspace as LayerSnapshot without changing the buffer.
 +    if (!isTb132fu || ::com::android::graphics::libgui::flags::bbq_support_scaling_modes() ||
 +        layer.bufferTransform || layer.transformToDisplayInverse || layer.protectedByApp ||
 +        layer.requestedTransform.getType() != ui::Transform::IDENTITY || !layer.crop.isEmpty() ||
@@ -989,7 +991,7 @@ index 1452206ce7fbf85e53710b12321263d1ee07ccb7..c837970ea43b5514726d9d76b11b24cd
 +        layer.renderCommandBufferFrameId || layer.autoRefresh || layer.potentialCursor ||
 +        layer.hdrMetadata.validTypes || layer.currentHdrSdrRatio > 1.f ||
 +        layer.desiredHdrSdrRatio > 1.f || layer.maxDesiredHdrSdrRatio > 1.f ||
-+        (layer.dataspace != ui::Dataspace::V0_SRGB && layer.dataspace != ui::Dataspace::SRGB)) {
++        Layer::translateDataspace(layer.dataspace) != ui::Dataspace::V0_SRGB) {
 +        return false;
 +    }
 +    const auto format = static_cast<ui::PixelFormat>(buffer->getPixelFormat());
@@ -1005,7 +1007,7 @@ index 1452206ce7fbf85e53710b12321263d1ee07ccb7..c837970ea43b5514726d9d76b11b24cd
  std::string layerIdsToString(const std::vector<uint32_t>& layerIds) {
      std::stringstream stream;
      stream << "{";
-@@ -157,6 +223,7 @@ RequestedLayerState::RequestedLayerState(const LayerCreationArgs& args)
+@@ -157,6 +225,7 @@ RequestedLayerState::RequestedLayerState(const LayerCreationArgs& args)
  void RequestedLayerState::merge(const ResolvedComposerState& resolvedComposerState) {
      bool transformWasValid = transformIsValid;
      const uint32_t oldFlags = flags;
@@ -1013,7 +1015,7 @@ index 1452206ce7fbf85e53710b12321263d1ee07ccb7..c837970ea43b5514726d9d76b11b24cd
      const half oldAlpha = color.a;
      const bool hadBuffer = externalTexture != nullptr;
      uint64_t oldFramenumber = hadBuffer ? bufferData->frameNumber : 0;
-@@ -217,9 +284,26 @@ void RequestedLayerState::merge(const ResolvedComposerState& resolvedComposerSta
+@@ -217,9 +286,26 @@ void RequestedLayerState::merge(const ResolvedComposerState& resolvedComposerSta
          changes |= RequestedLayerState::Changes::Content;
      }
  
@@ -1040,7 +1042,7 @@ index 1452206ce7fbf85e53710b12321263d1ee07ccb7..c837970ea43b5514726d9d76b11b24cd
          if (hasBuffer || hasBuffer != hadBuffer) {
              changes |= RequestedLayerState::Changes::Buffer;
              uint32_t newBufferWidth, newBufferHeight;
-@@ -417,6 +501,16 @@ void RequestedLayerState::merge(const ResolvedComposerState& resolvedComposerSta
+@@ -417,6 +503,16 @@ void RequestedLayerState::merge(const ResolvedComposerState& resolvedComposerSta
          changes |= RequestedLayerState::Changes::PostProcess;
      }
  
@@ -1057,7 +1059,7 @@ index 1452206ce7fbf85e53710b12321263d1ee07ccb7..c837970ea43b5514726d9d76b11b24cd
      // We can't just check requestedTransform here because LayerSnapshotBuilder uses
      // getTransform which reads destinationFrame or buffer dimensions.
      // Display rotation does not affect validity so just use ROT_0.
-@@ -460,7 +554,8 @@ ui::Size RequestedLayerState::getUnrotatedBufferSize(uint32_t displayRotationFla
+@@ -460,7 +556,8 @@ ui::Size RequestedLayerState::getUnrotatedBufferSize(uint32_t displayRotationFla
  }
  
  ui::Transform RequestedLayerState::getTransform(uint32_t displayRotationFlags) const {
@@ -1405,7 +1407,7 @@ index 9ca23b8cfbbb1aab498a3b035c7054e22839e530..8c43ce9e033538dba1c287cb6080bb37
                                                    flushState.firstTransaction) &&
                              layer->isSimpleBufferUpdate(s);
 diff --git a/services/surfaceflinger/tests/unittests/LayerLifecycleManagerTest.cpp b/services/surfaceflinger/tests/unittests/LayerLifecycleManagerTest.cpp
-index 9e737fbdd1aaf7b56923313e055ebdd27bc0dc41..5f591b1b03a8fb54858f5a487e49de0e95d15fc2 100644
+index 9e737fbdd1aaf7b56923313e055ebdd27bc0dc41..1d105926ca6c29e1c75be8d97c5f6d9da976c3be 100644
 --- a/services/surfaceflinger/tests/unittests/LayerLifecycleManagerTest.cpp
 +++ b/services/surfaceflinger/tests/unittests/LayerLifecycleManagerTest.cpp
 @@ -18,6 +18,8 @@
@@ -1417,7 +1419,7 @@ index 9e737fbdd1aaf7b56923313e055ebdd27bc0dc41..5f591b1b03a8fb54858f5a487e49de0e
  #include <ftl/initializer_list.h>
  #include <renderengine/mock/FakeExternalTexture.h>
  #include <ui/LayerStack.h>
-@@ -1105,6 +1107,109 @@ TEST_F(LayerLifecycleManagerTest, layerSecureChangesSetsVisibilityChangeFlag) {
+@@ -1105,6 +1107,137 @@ TEST_F(LayerLifecycleManagerTest, layerSecureChangesSetsVisibilityChangeFlag) {
      mLifecycleManager.commitChanges();
  }
  
@@ -1439,7 +1441,9 @@ index 9e737fbdd1aaf7b56923313e055ebdd27bc0dc41..5f591b1b03a8fb54858f5a487e49de0e
 +                                                                   usage));
 +    };
 +    setFlags(id, flags, flags);
-+    setDataspace(id, ui::Dataspace::V0_SRGB);
++    // An untagged EGL buffer arrives here as UNKNOWN. The snapshot later
++    // displays it as V0_SRGB, including while holding the previous buffer.
++    setDataspace(id, ui::Dataspace::UNKNOWN);
 +    const Rect hd(1920, 1080);
 +    const Rect qhd(2560, 1440);
 +    setDestinationFrame(id, hd);
@@ -1494,6 +1498,32 @@ index 9e737fbdd1aaf7b56923313e055ebdd27bc0dc41..5f591b1b03a8fb54858f5a487e49de0e
 +    expectCoverage(hd);
 +    submit(1920, 1080, 8);
 +    mLifecycleManager.commitChanges();
++    // Only compare in the effective dataspace. Preserve the producer's
++    // original tag, and stop bridging immediately if it changes to P3.
++    EXPECT_EQ(ui::Dataspace::UNKNOWN, layer->dataspace);
++    for (const auto space : {ui::Dataspace::V0_SRGB, ui::Dataspace::SRGB,
++                             ui::Dataspace::UNKNOWN}) {
++        setDataspace(id, space);
++        setDestinationFrame(id, qhd);
++        expectCoverage(qhd);
++        EXPECT_EQ(space, layer->dataspace);
++        setDestinationFrame(id, hd);
++        expectCoverage(hd);
++    }
++    setDestinationFrame(id, qhd);
++    setDataspace(id, ui::Dataspace::DISPLAY_P3);
++    EXPECT_FALSE(layer->fitPendingResize);
++    expectCoverage(hd);
++    setDestinationFrame(id, hd);
++    for (const auto space : {ui::Dataspace::DISPLAY_P3, ui::Dataspace::BT2020_PQ,
++                             ui::Dataspace::BT2020_HLG, ui::Dataspace::V0_SRGB_LINEAR}) {
++        setDataspace(id, space);
++        setDestinationFrame(id, qhd);
++        EXPECT_FALSE(layer->fitPendingResize);
++        expectCoverage(hd);
++        setDestinationFrame(id, hd);
++    }
++    setDataspace(id, ui::Dataspace::V0_SRGB);
 +    setDestinationFrame(id, Rect(3840, 2160));
 +    expectCoverage(hd);
 +    setDestinationFrame(id, hd);
