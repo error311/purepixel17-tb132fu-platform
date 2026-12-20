@@ -4,8 +4,8 @@ Source-only Android 17.2 QPR2 platform patches for the Lenovo Tab P11 Pro Gen 2
 (TB132FU). R14 uses the Android 17.2 QPR2 platform base and the December 1, 2026
 platform security level. About tablet reports the shared Linux 6.12.119 K8 kernel.
 
-- [R14 Android device tree](https://github.com/error311/android_device_lenovo_tb132fu/tree/purepixel17-r14-k8-rev2)
-- [Linux 6.12.119 K8 source](https://github.com/error311/tb132fu-kernel/tree/purepixel17-r14-k8-rev2)
+- [R14 Android device tree](https://github.com/error311/android_device_lenovo_tb132fu/tree/purepixel17-r14-k8-rev3)
+- [Linux 6.12.119 K8 source](https://github.com/error311/tb132fu-kernel/tree/purepixel17-r14-k8-rev3)
 - [Pure Pixel 17 R7 platform branch](https://github.com/error311/purepixel17-tb132fu-platform/tree/purepixel17-tb132fu-r7)
 - [Pure Pixel 17 R6 platform branch](https://github.com/error311/purepixel17-tb132fu-platform/tree/purepixel17-tb132fu-r6)
 
@@ -13,6 +13,12 @@ R14 adjusts composition timing for 120 Hz scrolling with a video in
 picture-in-picture. Bluetooth coordinates background scans with address
 changes. Precision Pen 3 notifications respect the sleeping display.
 The stock vendor partition retains its December 5, 2024 security patch level.
+
+Revision 3 uses GPU composition for large SDR graphics layers that
+need downscaling on the internal display. This keeps the display and
+video decoder from competing for the same scaler during playback.
+The feed generator accepts the revision 3 full OTA on the R14 route.
+Keep the full package available when adding future incremental offers.
 
 ## Apply the patch set
 
