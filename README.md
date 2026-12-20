@@ -4,8 +4,8 @@ Source-only Android 17.2 QPR2 platform patches for the Lenovo Tab P11 Pro Gen 2
 (TB132FU). R14 uses the Android 17.2 QPR2 platform base and the December 1, 2026
 platform security level. About tablet reports the shared Linux 6.12.119 K8 kernel.
 
-- [R14 Android device tree](https://github.com/error311/android_device_lenovo_tb132fu/tree/purepixel17-r14-k8-rev4)
-- [Linux 6.12.119 K8 source](https://github.com/error311/tb132fu-kernel/tree/purepixel17-r14-k8-rev4)
+- [R14 Android device tree](https://github.com/error311/android_device_lenovo_tb132fu/tree/purepixel17-r14-k8-rev5)
+- [Linux 6.12.119 K8 source](https://github.com/error311/tb132fu-kernel/tree/purepixel17-r14-k8-rev5)
 - [Pure Pixel 17 R7 platform branch](https://github.com/error311/purepixel17-tb132fu-platform/tree/purepixel17-tb132fu-r7)
 - [Pure Pixel 17 R6 platform branch](https://github.com/error311/purepixel17-tb132fu-platform/tree/purepixel17-tb132fu-r6)
 
@@ -17,16 +17,17 @@ The stock vendor partition retains its December 5, 2024 security patch level.
 Revision 3 uses GPU composition for large SDR graphics layers that
 need downscaling on the internal display. This keeps the display and
 video decoder from competing for the same scaler during playback.
-Revision 4 keeps the current SDR picture fitted to the player while a
-matching buffer arrives during adaptive quality changes. It covers
-landscape video from 480p through 1440p. The K8 kernel and Boot Arch
-support packages are unchanged.
+Revision 5 keeps landscape SDR video fitted to the player during
+adaptive quality changes from 480p through 1440p. A new frame can
+arrive before the player updates its layout or after it. SurfaceFlinger
+uses the current destination during either transition and returns to
+normal scaling when the sizes match.
 
 The size check uses the same effective sRGB dataspace as composition for
 untagged buffers. Explicit wide color, HDR, protected buffers and cropped
 content keep their existing behavior.
 
-The feed generator accepts the selected revision 4 full OTA on the R14 route.
+The feed generator accepts the selected revision 5 full OTA on the R14 route.
 Keep the full package available when adding future incremental offers.
 
 ## Apply the patch set
