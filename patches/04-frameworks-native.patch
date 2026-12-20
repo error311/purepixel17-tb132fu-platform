@@ -845,7 +845,7 @@ index 727dc5cfb778d66e4db560857b5c78f8679f77f6..0bafb5d3f718a461b86cc87c07bcc051
      bool isVrrSupported() const override;
      bool isDisplayCommandModesetSupported() const override;
 diff --git a/services/surfaceflinger/FrontEnd/LayerSnapshot.cpp b/services/surfaceflinger/FrontEnd/LayerSnapshot.cpp
-index f507c3d988a8c846ac3d31e7000ccef3454c6e10..351d1a867e5e0b14386e77e252fd057e03d6aac3 100644
+index f507c3d988a8c846ac3d31e7000ccef3454c6e10..ddb73fa4b1f03ecbfef08310b0300db1bdd6e911 100644
 --- a/services/surfaceflinger/FrontEnd/LayerSnapshot.cpp
 +++ b/services/surfaceflinger/FrontEnd/LayerSnapshot.cpp
 @@ -488,6 +488,7 @@ void LayerSnapshot::merge(const RequestedLayerState& requested, bool forceUpdate
@@ -856,6 +856,18 @@ index f507c3d988a8c846ac3d31e7000ccef3454c6e10..351d1a867e5e0b14386e77e252fd057e
      contentDirty = requested.what & layer_state_t::CONTENT_DIRTY || autoRefresh;
      hasReadyFrame = autoRefresh;
      sidebandStreamHasFrame = requested.hasSidebandStreamFrame();
+@@ -655,7 +656,10 @@ void LayerSnapshot::merge(const RequestedLayerState& requested, bool forceUpdate
+                   layer_state_t::ePositionChanged | layer_state_t::eMatrixChanged |
+                   layer_state_t::eBufferTransformChanged |
+                   layer_state_t::eTransformToDisplayInverseChanged) ||
+-         requested.changes.test(RequestedLayerState::Changes::BufferSize) || displayChanges) &&
++         requested.changes.test(RequestedLayerState::Changes::BufferSize) ||
++         ((requested.flags & layer_state_t::eIgnoreDestinationFrame) &&
++          requested.changes.test(RequestedLayerState::Changes::Geometry)) ||
++         displayChanges) &&
+         !ignoreLocalTransform) {
+         localTransform = requested.getTransform(displayRotationFlags);
+         localTransformInverse = localTransform.inverse();
 diff --git a/services/surfaceflinger/FrontEnd/LayerSnapshot.h b/services/surfaceflinger/FrontEnd/LayerSnapshot.h
 index 45e75236510b3d1c7988b131f73ac9628670f4bf..857af383db0802f8b51397217f2339f595f438bb 100644
 --- a/services/surfaceflinger/FrontEnd/LayerSnapshot.h
@@ -905,22 +917,98 @@ index 76b4b3e2603c5edc4f0c8a4abddef5a73d3627e5..085cf621ffeacd2bb9a27d6b814a2be2
              snapshot.borderSettings.strokeWidth > 0 ||
              !snapshot.boxShadowSettings.boxShadows.empty() || snapshot.renderCommandBufferFrameId ||
 diff --git a/services/surfaceflinger/FrontEnd/RequestedLayerState.cpp b/services/surfaceflinger/FrontEnd/RequestedLayerState.cpp
-index 1452206ce7fbf85e53710b12321263d1ee07ccb7..a5f330287672c807ba380f550edff41bf5b296c7 100644
+index 1452206ce7fbf85e53710b12321263d1ee07ccb7..b40a57038296b7875c71199fceb3fe0ae08797c2 100644
 --- a/services/surfaceflinger/FrontEnd/RequestedLayerState.cpp
 +++ b/services/surfaceflinger/FrontEnd/RequestedLayerState.cpp
-@@ -20,8 +20,11 @@
+@@ -17,11 +17,18 @@
+ 
+ #define ATRACE_TAG ATRACE_TAG_GRAPHICS
+ 
++#include <android-base/properties.h>
++#include <com_android_graphics_libgui_flags.h>
  #include <common/trace.h>
  #include <log/log.h>
  #include <private/android_filesystem_config.h>
 +#include <renderengine/impl/Tb132fuVideo.h>
  #include <sys/types.h>
  
++#include <algorithm>
 +#include <atomic>
++#include <cstdlib>
 +
  #include <scheduler/Fps.h>
  
  #include <gui/OoprQueue.h>
-@@ -217,9 +220,26 @@ void RequestedLayerState::merge(const ResolvedComposerState& resolvedComposerSta
+@@ -35,6 +42,60 @@ using ftl::Flags;
+ using namespace ftl::flag_operators;
+ 
+ namespace {
++// SurfaceView changes its parent scale and its child's destination together.
++// With FREEZE the old EGL buffer ignores that destination. If the view switches
++// resolution before the replacement buffer arrives, it briefly exposes the
++// black backing layer on growth or cuts off the picture on shrink. Only bridge
++// a previously matched, opaque SDR surface while its old size is still active.
++// Never relax BLAST's buffer admission or retain a buffer across a release.
++bool fitPendingSurfaceViewResize(const RequestedLayerState& layer, const Rect& previousFrame,
++                                 uint32_t oldWidth, uint32_t oldHeight,
++                                 const layer_state_t& update) {
++    const auto& dst = layer.destinationFrame;
++    const auto& buffer = layer.externalTexture;
++    constexpr uint32_t requiredFlags = layer_state_t::eEnableBackpressure |
++            layer_state_t::eLayerOpaque | layer_state_t::eIgnoreDestinationFrame;
++    if (!buffer || layer.flags != requiredFlags || layer.parentId == UNASSIGNED_LAYER_ID ||
++        dst.left != 0 || dst.top != 0 || dst.right <= 0 || dst.bottom <= 0 || !oldWidth ||
++        !oldHeight || oldWidth != buffer->getWidth() || oldHeight != buffer->getHeight() ||
++        (update.what & (layer_state_t::eProducerDisconnect | layer_state_t::eReparent))) {
++        return false;
++    }
++    const Rect active(oldWidth, oldHeight);
++    if (dst == active || (!layer.fitPendingResize && previousFrame != active)) return false;
++
++    // Restrict this to the observed SD/HD to QHD path, in either direction.
++    // Allow one pixel of rounding in the smaller rendition (e.g. 854x480).
++    const int64_t w = oldWidth, h = oldHeight;
++    const int64_t dstW = dst.right, dstH = dst.bottom;
++    if (std::max(w, dstW) != 2560 || std::max(h, dstH) != 1440 || std::min(h, dstH) < 480 ||
++        std::abs(w * dstH - h * dstW) > std::max(h, dstH)) {
++        return false;
++    }
++    // With NO_SCALE_CROP support, this flag alone no longer identifies
++    // FREEZE. Preserve the default behavior in that configuration.
++    static const bool isTb132fu = base::GetProperty("ro.product.vendor.device", "") == "TB132FU";
++    if (!isTb132fu || ::com::android::graphics::libgui::flags::bbq_support_scaling_modes() ||
++        layer.bufferTransform || layer.transformToDisplayInverse || layer.protectedByApp ||
++        layer.requestedTransform.getType() != ui::Transform::IDENTITY || !layer.crop.isEmpty() ||
++        layer.getBufferCrop() != active || !layer.getTransparentRegion().isEmpty() ||
++        layer.sidebandStream || layer.renderCommandBufferConsumer ||
++        layer.renderCommandBufferFrameId || layer.autoRefresh || layer.potentialCursor ||
++        layer.hdrMetadata.validTypes || layer.currentHdrSdrRatio > 1.f ||
++        layer.desiredHdrSdrRatio > 1.f || layer.maxDesiredHdrSdrRatio > 1.f ||
++        (layer.dataspace != ui::Dataspace::V0_SRGB && layer.dataspace != ui::Dataspace::SRGB)) {
++        return false;
++    }
++    const auto format = static_cast<ui::PixelFormat>(buffer->getPixelFormat());
++    constexpr uint64_t required =
++            GRALLOC_USAGE_HW_TEXTURE | GRALLOC_USAGE_HW_RENDER | GRALLOC_USAGE_HW_COMPOSER;
++    constexpr uint64_t excluded = GRALLOC_USAGE_PROTECTED | GRALLOC_USAGE_HW_CAMERA_MASK |
++            GRALLOC_USAGE_HW_VIDEO_ENCODER | GRALLOC_USAGE_SW_WRITE_MASK |
++            AHARDWAREBUFFER_USAGE_FRONT_BUFFER;
++    return (format == ui::PixelFormat::RGBA_8888 || format == ui::PixelFormat::RGBA_1010102) &&
++            (buffer->getUsage() & (required | excluded)) == required;
++}
++
+ std::string layerIdsToString(const std::vector<uint32_t>& layerIds) {
+     std::stringstream stream;
+     stream << "{";
+@@ -157,6 +218,7 @@ RequestedLayerState::RequestedLayerState(const LayerCreationArgs& args)
+ void RequestedLayerState::merge(const ResolvedComposerState& resolvedComposerState) {
+     bool transformWasValid = transformIsValid;
+     const uint32_t oldFlags = flags;
++    const Rect previousFrame = destinationFrame;
+     const half oldAlpha = color.a;
+     const bool hadBuffer = externalTexture != nullptr;
+     uint64_t oldFramenumber = hadBuffer ? bufferData->frameNumber : 0;
+@@ -217,9 +279,26 @@ void RequestedLayerState::merge(const ResolvedComposerState& resolvedComposerSta
          changes |= RequestedLayerState::Changes::Content;
      }
  
@@ -947,15 +1035,44 @@ index 1452206ce7fbf85e53710b12321263d1ee07ccb7..a5f330287672c807ba380f550edff41b
          if (hasBuffer || hasBuffer != hadBuffer) {
              changes |= RequestedLayerState::Changes::Buffer;
              uint32_t newBufferWidth, newBufferHeight;
+@@ -417,6 +496,16 @@ void RequestedLayerState::merge(const ResolvedComposerState& resolvedComposerSta
+         changes |= RequestedLayerState::Changes::PostProcess;
+     }
+ 
++    if (fitPendingResize || (clientState.what & layer_state_t::eDestinationFrameChanged)) {
++        const bool fit = fitPendingSurfaceViewResize(*this, previousFrame, oldBufferWidth,
++                                                     oldBufferHeight, clientState);
++        if (fit != fitPendingResize) {
++            fitPendingResize = fit;
++            changes |= Changes::Geometry | Changes::VisibleRegion | Changes::AffectsChildren |
++                    Changes::Input;
++        }
++    }
++
+     // We can't just check requestedTransform here because LayerSnapshotBuilder uses
+     // getTransform which reads destinationFrame or buffer dimensions.
+     // Display rotation does not affect validity so just use ROT_0.
+@@ -460,7 +549,8 @@ ui::Size RequestedLayerState::getUnrotatedBufferSize(uint32_t displayRotationFla
+ }
+ 
+ ui::Transform RequestedLayerState::getTransform(uint32_t displayRotationFlags) const {
+-    if ((flags & layer_state_t::eIgnoreDestinationFrame) || destinationFrame.isEmpty()) {
++    if (((flags & layer_state_t::eIgnoreDestinationFrame) && !fitPendingResize) ||
++        destinationFrame.isEmpty()) {
+         // If destination frame is not set, use the requested transform set via
+         // Transaction::setPosition and Transaction::setMatrix.
+         return requestedTransform;
 diff --git a/services/surfaceflinger/FrontEnd/RequestedLayerState.h b/services/surfaceflinger/FrontEnd/RequestedLayerState.h
-index b5b1c176c273b51a8e3a16cd6dd1801e0a55d13c..58844eaccf7096eebfb301fb04811892e2108ee2 100644
+index b5b1c176c273b51a8e3a16cd6dd1801e0a55d13c..6d8ad3fd90c0469488d49dea4be046c8685a1b8e 100644
 --- a/services/surfaceflinger/FrontEnd/RequestedLayerState.h
 +++ b/services/surfaceflinger/FrontEnd/RequestedLayerState.h
-@@ -127,6 +127,7 @@ struct RequestedLayerState : layer_state_t {
+@@ -127,6 +127,9 @@ struct RequestedLayerState : layer_state_t {
      bool protectedByApp{false}; // application requires protected path to external sink
      ui::Transform requestedTransform;
      std::shared_ptr<renderengine::ExternalTexture> externalTexture;
 +    uint64_t videoFrameId = 0;
++    // Geometry only. No reference to a previous buffer, fence or producer.
++    bool fitPendingResize = false;
      gui::GameMode gameMode;
      scheduler::LayerInfo::FrameRate requestedFrameRate;
      uint32_t parentId = UNASSIGNED_LAYER_ID;
@@ -1282,6 +1399,106 @@ index 9ca23b8cfbbb1aab498a3b035c7054e22839e530..8c43ce9e033538dba1c287cb6080bb37
                              shouldLatchUnsignaled(s, transaction.states.size(),
                                                    flushState.firstTransaction) &&
                              layer->isSimpleBufferUpdate(s);
+diff --git a/services/surfaceflinger/tests/unittests/LayerLifecycleManagerTest.cpp b/services/surfaceflinger/tests/unittests/LayerLifecycleManagerTest.cpp
+index 9e737fbdd1aaf7b56923313e055ebdd27bc0dc41..eb7cbdd0f2f7166dafb05d5d20cc1594992c2b72 100644
+--- a/services/surfaceflinger/tests/unittests/LayerLifecycleManagerTest.cpp
++++ b/services/surfaceflinger/tests/unittests/LayerLifecycleManagerTest.cpp
+@@ -18,6 +18,8 @@
+ #include <gtest/gtest.h>
+ 
+ #include <android-base/logging.h>
++#include <android-base/properties.h>
++#include <com_android_graphics_libgui_flags.h>
+ #include <ftl/initializer_list.h>
+ #include <renderengine/mock/FakeExternalTexture.h>
+ #include <ui/LayerStack.h>
+@@ -1105,6 +1107,86 @@ TEST_F(LayerLifecycleManagerTest, layerSecureChangesSetsVisibilityChangeFlag) {
+     mLifecycleManager.commitChanges();
+ }
+ 
++TEST_F(LayerLifecycleManagerTest, tb132fuFixedSurfaceKeepsCoverageDuringResize) {
++    if (base::GetProperty("ro.product.vendor.device", "") != "TB132FU" ||
++        ::com::android::graphics::libgui::flags::bbq_support_scaling_modes()) {
++        GTEST_SKIP() << "Requires the TB132FU FREEZE-only destination flag";
++    }
++    constexpr uint32_t id = 13;
++    constexpr uint32_t flags = layer_state_t::eLayerOpaque | layer_state_t::eEnableBackpressure |
++            layer_state_t::eIgnoreDestinationFrame;
++    constexpr uint64_t usage =
++            GRALLOC_USAGE_HW_TEXTURE | GRALLOC_USAGE_HW_RENDER | GRALLOC_USAGE_HW_COMPOSER;
++    const auto submit = [&](uint32_t w, uint32_t h, uint64_t frame) {
++        setBuffer(id,
++                  std::make_shared<
++                          renderengine::mock::FakeExternalTexture>(w, h, frame,
++                                                                   HAL_PIXEL_FORMAT_RGBA_1010102,
++                                                                   usage));
++    };
++    setFlags(id, flags, flags);
++    setDataspace(id, ui::Dataspace::V0_SRGB);
++    const Rect hd(1920, 1080);
++    const Rect qhd(2560, 1440);
++    setDestinationFrame(id, hd);
++    submit(1920, 1080, 1);
++    mLifecycleManager.commitChanges();
++
++    const auto* layer = getRequestedLayerState(mLifecycleManager, id);
++    ASSERT_NE(nullptr, layer);
++    const auto expectCoverage = [&](const Rect& frame) {
++        const auto transform = layer->getTransform(ui::Transform::ROT_0);
++        EXPECT_EQ(frame, transform.transform(layer->getBufferCrop()));
++        EXPECT_EQ(flags, layer->flags);
++    };
++    expectCoverage(hd);
++    // Geometry and producer transactions can be several refreshes apart.
++    setDestinationFrame(id, qhd);
++    expectCoverage(qhd);
++    mLifecycleManager.commitChanges();
++    submit(1920, 1080, 2);
++    expectCoverage(qhd);
++    mLifecycleManager.commitChanges();
++    submit(2560, 1440, 3);
++    expectCoverage(qhd);
++    EXPECT_FALSE(layer->fitPendingResize);
++    mLifecycleManager.commitChanges();
++
++    setDestinationFrame(id, hd);
++    expectCoverage(hd);
++    mLifecycleManager.commitChanges();
++    submit(1920, 1080, 4);
++    expectCoverage(hd);
++    EXPECT_FALSE(layer->fitPendingResize);
++    mLifecycleManager.commitChanges();
++
++    setDestinationFrame(id, Rect(2560, 1536));
++    expectCoverage(hd);
++    setDestinationFrame(id, hd);
++    setDestinationFrame(id, qhd);
++    expectCoverage(qhd);
++    setDestinationFrame(id, hd);
++    expectCoverage(hd);
++    EXPECT_FALSE(layer->fitPendingResize);
++    setDestinationFrame(id, qhd);
++    expectCoverage(qhd);
++    setFlags(id, layer_state_t::eLayerSecure, layer_state_t::eLayerSecure);
++    EXPECT_FALSE(layer->fitPendingResize);
++    EXPECT_EQ(hd, layer->getTransform(ui::Transform::ROT_0).transform(hd));
++    setFlags(id, layer_state_t::eLayerSecure, 0);
++    expectCoverage(hd);
++    setDestinationFrame(id, hd);
++    setBufferCrop(id, Rect(1600, 900));
++    setDestinationFrame(id, qhd);
++    EXPECT_FALSE(layer->fitPendingResize);
++    setBufferCrop(id, Rect::INVALID_RECT);
++    setDestinationFrame(id, hd);
++    setBuffer(id, 1920U, 1080U); // Protected texture.
++    setDestinationFrame(id, qhd);
++    EXPECT_FALSE(layer->fitPendingResize);
++    expectCoverage(hd);
++}
++
+ TEST_F(LayerLifecycleManagerTest, isSimpleBufferUpdate) {
+     auto layer = rootLayer(1);
+ 
 diff --git a/services/surfaceflinger/tests/unittests/VsyncConfigurationTest.cpp b/services/surfaceflinger/tests/unittests/VsyncConfigurationTest.cpp
 index 3589553be0d03793d63fab3e88f6fd2ef4305cd1..37ef256ac838c114dfaf4dc82387aec4e93e5c43 100644
 --- a/services/surfaceflinger/tests/unittests/VsyncConfigurationTest.cpp
