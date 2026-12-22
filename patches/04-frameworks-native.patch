@@ -126,6 +126,389 @@ index b9dfd353a49a9fac6c62889d07e442cc8430d096..10afae9fddec6d75f6d41eca5d0aefbe
  }
  
  static std::optional<uint32_t> getPolicyFreqIdx(uint32_t policy) {
+diff --git a/libs/gui/BLASTBufferQueue.cpp b/libs/gui/BLASTBufferQueue.cpp
+index 3560d1f11783d3c5c87c86f8e47a44285a638fd6..67d537270f8323912fd6b13fc9f7070028e5eec7 100644
+--- a/libs/gui/BLASTBufferQueue.cpp
++++ b/libs/gui/BLASTBufferQueue.cpp
+@@ -35,6 +35,7 @@
+ 
+ #include <android/gui/ITransactionHangCallback.h>
+ #include <android/gui/ITransactionReadyCallback.h>
++#include <android/hardware_buffer.h>
+ #include <gui/FrameRateUtils.h>
+ #include <gui/GLConsumer.h>
+ #include <gui/IProducerListener.h>
+@@ -47,6 +48,7 @@
+ #include <private/gui/ComposerService.h>
+ #include <private/gui/ComposerServiceAIDL.h>
+ 
++#include <android-base/properties.h>
+ #include <android-base/thread_annotations.h>
+ 
+ #include "AsyncWorker.h"
+@@ -1264,13 +1266,56 @@ private:
+     bool mStarted GUARDED_BY(mMutex) = false;
+     AsyncWorker mAllocWorker;
+     std::atomic<pid_t> mAllocWorkerTid{-1};
++    const sp<BufferQueueProducer> mLocalVideoProducer;
++    mutable nsecs_t mSizeSampledAfterDequeue = -1; // Protected by Surface::mMutex.
++
++    // Mali uses the same DEFAULT_* queries for eglQuerySurface and for choosing
++    // explicit buffer dimensions before dequeue. The previous swap's cached size
++    // can be a frame behind SurfaceView's resize callback. Use one snapshot for
++    // both callers, including if layout changes between the width and height reads.
++    void refreshVideoSizeLocked() const {
++        // Mali sets vendor bit 54 on this EGL path. Preserve the full 64-bit
++        // usage, including checks for protected content and front buffers.
++        constexpr uint64_t allowed = uint64_t{AHARDWAREBUFFER_USAGE_VENDOR_10} |
++                GRALLOC_USAGE_HW_RENDER | GRALLOC_USAGE_HW_TEXTURE | GRALLOC_USAGE_HW_COMPOSER;
++        if (mSizeSampledAfterDequeue == mLastDequeueStartTime || !mSurfaceControlHandle ||
++            mTransformHint || mTransform || mStickyTransform || mUserWidth || mUserHeight ||
++            mReqFormat != PIXEL_FORMAT_RGBA_1010102 || !(mReqUsage & GRALLOC_USAGE_HW_RENDER) ||
++            (mReqUsage & ~allowed) || mScalingMode != NATIVE_WINDOW_SCALING_MODE_FREEZE ||
++            !mCrop.isEmpty() || mHdrMetadata.validTypes ||
++            (mDataSpace != ui::Dataspace::UNKNOWN && mDataSpace != ui::Dataspace::V0_SRGB) ||
++            mSharedBufferMode || mAutoRefresh || !mDequeuedSlots.empty() ||
++            !mQueueInProgressSlots.empty()) {
++            return;
++        }
++        const auto videoSize = [](uint32_t w, uint32_t h) {
++            return (w == 854 && h == 480) || (w == 1280 && h == 720) || (w == 1920 && h == 1080) ||
++                    (w == 2560 && h == 1440);
++        };
++        if (!videoSize(mDefaultWidth, mDefaultHeight)) return;
++
++        // Use the last dequeue as a generation, never as a time threshold.
++        // It advances on a successful dequeue even when the buffer is cancelled.
++        // A busy queue leaves the original pair in place for this draw.
++        mSizeSampledAfterDequeue = mLastDequeueStartTime;
++        uint32_t w, h;
++        if (mLocalVideoProducer->tryGetEglDefaultSize(w, h) && w != mDefaultWidth &&
++            videoSize(w, h)) {
++            ATRACE_FORMAT_INSTANT("SurfaceView EGL default %ux%u -> %ux%u", mDefaultWidth,
++                                  mDefaultHeight, w, h);
++            mDefaultWidth = w;
++            mDefaultHeight = h;
++        }
++    }
+ 
+ public:
+-    BBQSurface(const sp<IGraphicBufferProducer>& igbp, bool controlledByApp,
++    BBQSurface(const sp<BufferQueueProducer>& igbp, bool controlledByApp,
+                const sp<IBinder>& scHandle,
+                std::optional<IGraphicBufferProducer::SurfaceConfig>&& surfaceConfig,
+-               const sp<BLASTBufferQueue>& bbq)
+-          : Surface(igbp, controlledByApp, scHandle, std::move(surfaceConfig)), mBbq(bbq) {}
++               const sp<BLASTBufferQueue>& bbq, bool trackVideoSize)
++          : Surface(igbp, controlledByApp, scHandle, std::move(surfaceConfig)),
++            mBbq(bbq),
++            mLocalVideoProducer(trackVideoSize ? igbp : nullptr) {}
+ 
+     ~BBQSurface() {
+         if (com_android_graphics_libgui_flags_allocate_buffer_priority_inheritance()) {
+@@ -1278,6 +1323,20 @@ public:
+         }
+     }
+ 
++    int query(int what, int* value) const override {
++        if (!mLocalVideoProducer ||
++            (what != NATIVE_WINDOW_DEFAULT_WIDTH && what != NATIVE_WINDOW_DEFAULT_HEIGHT)) {
++            return Surface::query(what, value);
++        }
++        ATRACE_CALL();
++        Mutex::Autolock lock(Surface::mMutex);
++        refreshVideoSizeLocked();
++        *value = static_cast<int>(what == NATIVE_WINDOW_DEFAULT_WIDTH
++                                          ? (mUserWidth ? mUserWidth : mDefaultWidth)
++                                          : (mUserHeight ? mUserHeight : mDefaultHeight));
++        return NO_ERROR;
++    }
++
+     void allocateBuffers() override {
+         ATRACE_CALL();
+         uint32_t reqWidth = mReqWidth ? mReqWidth : mUserWidth;
+@@ -1414,8 +1473,12 @@ sp<Surface> BLASTBufferQueue::getSurfaceLocked(
+         scHandle = mState.surfaceControl->getHandle();
+     }
+ 
++    static const bool isTb132fu = base::GetProperty("ro.product.vendor.device", "") == "TB132FU";
++    const bool trackVideoSize = isTb132fu && scHandle && !surfaceConfig && !mHostBBQ &&
++            !mRemoteBBQ && !mState.updateDestinationFrame &&
++            mName.find(" SurfaceView[") != std::string::npos;
+     return sp<BBQSurface>::make(mProducer, true, scHandle, std::move(surfaceConfig),
+-                                sp<BLASTBufferQueue>::fromExisting(this));
++                                sp<BLASTBufferQueue>::fromExisting(this), trackVideoSize);
+ }
+ 
+ sp<Surface> BLASTBufferQueue::getSurface(
+@@ -1683,7 +1746,7 @@ private:
+ // This BQP allows invoking client specified ProducerListeners and invoke them asynchronously,
+ // emulating one way binder call behavior. Without this, if the listener calls back into the queue,
+ // we can deadlock.
+-void BLASTBufferQueue::createBufferQueue(sp<IGraphicBufferProducer>* outProducer,
++void BLASTBufferQueue::createBufferQueue(sp<BufferQueueProducer>* outProducer,
+                                          sp<IGraphicBufferConsumer>* outConsumer) {
+     LOG_ALWAYS_FATAL_IF(outProducer == nullptr, "BLASTBufferQueue: outProducer must not be NULL");
+     LOG_ALWAYS_FATAL_IF(outConsumer == nullptr, "BLASTBufferQueue: outConsumer must not be NULL");
+diff --git a/libs/gui/BufferQueueProducer.cpp b/libs/gui/BufferQueueProducer.cpp
+index 7dd4ee5cc7a020f0675945523a747969fb0c4d7a..2cb07259bf49b1bbeead9a4ad8d2cb6d642e8be5 100644
+--- a/libs/gui/BufferQueueProducer.cpp
++++ b/libs/gui/BufferQueueProducer.cpp
+@@ -1371,6 +1371,22 @@ status_t BufferQueueProducer::cancelBuffer(int slot, const sp<Fence>& fence) {
+     return NO_ERROR;
+ }
+ 
++bool BufferQueueProducer::tryGetEglDefaultSize(uint32_t& width, uint32_t& height) const {
++    // Called with the local Surface locked. Never wait for the consumer, query
++    // a remote producer or take the BLAST lock from this path.
++    std::unique_lock lock(mCore->mMutex, std::try_to_lock);
++    if (!lock.owns_lock() || mCore->mIsAbandoned || mCore->mConnectedApi != NATIVE_WINDOW_API_EGL ||
++        mCore->mConsumerIsProtected || mCore->mSidebandStream || mCore->mTransformHint != 0 ||
++        mCore->mTransformHintInUse != 0 || mCore->mAutoPrerotation ||
++        mCore->mConsumerUsageBits !=
++                (GraphicBuffer::USAGE_HW_COMPOSER | GraphicBuffer::USAGE_HW_TEXTURE)) {
++        return false;
++    }
++    width = mCore->mDefaultWidth;
++    height = mCore->mDefaultHeight;
++    return true;
++}
++
+ int BufferQueueProducer::query(int what, int *outValue) {
+     ATRACE_CALL();
+     std::lock_guard<std::mutex> lock(mCore->mMutex);
+diff --git a/libs/gui/include/gui/BLASTBufferQueue.h b/libs/gui/include/gui/BLASTBufferQueue.h
+index cd1103872979c180ebe1b493d99577c0a24b5d14..c04bf7db0eef30851dda6d5403b801e3fe03e880 100644
+--- a/libs/gui/include/gui/BLASTBufferQueue.h
++++ b/libs/gui/include/gui/BLASTBufferQueue.h
+@@ -24,6 +24,7 @@
+ #include <ftl/small_map.h>
+ #include <gui/BufferItem.h>
+ #include <gui/BufferItemConsumer.h>
++#include <gui/BufferQueueProducer.h>
+ #include <gui/CornerRadii.h>
+ #include <gui/IGraphicBufferConsumer.h>
+ #include <gui/IGraphicBufferProducer.h>
+@@ -224,7 +225,7 @@ private:
+     // can't be copied
+     BLASTBufferQueue& operator = (const BLASTBufferQueue& rhs);
+     BLASTBufferQueue(const BLASTBufferQueue& rhs);
+-    void createBufferQueue(sp<IGraphicBufferProducer>* outProducer,
++    void createBufferQueue(sp<BufferQueueProducer>* outProducer,
+                            sp<IGraphicBufferConsumer>* outConsumer);
+ 
+     void initialize();
+@@ -369,7 +370,7 @@ private:
+     gui::CornerRadii mLastCornerRadii GUARDED_BY(mMutex);
+ 
+     sp<IGraphicBufferConsumer> mConsumer;
+-    sp<IGraphicBufferProducer> mProducer;
++    sp<BufferQueueProducer> mProducer;
+     sp<BLASTBufferItemConsumer> mBufferItemConsumer;
+ 
+     std::vector<std::tuple<uint64_t /* framenumber */, SurfaceComposerClient::Transaction>>
+diff --git a/libs/gui/include/gui/BufferQueueProducer.h b/libs/gui/include/gui/BufferQueueProducer.h
+index a8135f271c9f59c44b0c5a88365188fdfb3996bb..d089ee03e0477cfe4437aaf5065134be3099ef1e 100644
+--- a/libs/gui/include/gui/BufferQueueProducer.h
++++ b/libs/gui/include/gui/BufferQueueProducer.h
+@@ -239,6 +239,10 @@ protected:
+                                           nsecs_t timeout) const;
+ 
+ private:
++    friend class BBQSurface;
++    // Local BLAST only. Sample both dimensions under the same queue lock.
++    bool tryGetEglDefaultSize(uint32_t& width, uint32_t& height) const;
++
+     // This is required by the IBinder::DeathRecipient interface
+     virtual void binderDied(const wp<IBinder>& who);
+ 
+diff --git a/libs/gui/include/gui/Surface.h b/libs/gui/include/gui/Surface.h
+index f4417960c4b87c1b7da8c8a2387b9a0f6bbca000..4c97fdecdf58a9f93dc34bafd70f0849609110ed 100644
+--- a/libs/gui/include/gui/Surface.h
++++ b/libs/gui/include/gui/Surface.h
+@@ -821,13 +821,10 @@ protected:
+     // from being set by the compositor.
+     uint32_t mStickyTransform;
+ 
+-    // mDefaultWidth is default width of the buffers, regardless of the
+-    // native_window_set_buffers_dimensions call.
+-    uint32_t mDefaultWidth;
+-
+-    // mDefaultHeight is default height of the buffers, regardless of the
+-    // native_window_set_buffers_dimensions call.
+-    uint32_t mDefaultHeight;
++    // Cached default dimensions, independent of native_window_set_buffers_dimensions.
++    // A local BLAST query may refresh the pair together under mMutex.
++    mutable uint32_t mDefaultWidth;
++    mutable uint32_t mDefaultHeight;
+ 
+     // mUserWidth, if non-zero, is an application-specified override
+     // of mDefaultWidth.  This is lower priority than the width set by
+diff --git a/libs/gui/tests/BLASTBufferQueue_test.cpp b/libs/gui/tests/BLASTBufferQueue_test.cpp
+index cc191631c67a2c82d87f87d835f869bbbddfc0cc..af8289f8e9891b94f243cebdfb384cceb4bdbeac 100644
+--- a/libs/gui/tests/BLASTBufferQueue_test.cpp
++++ b/libs/gui/tests/BLASTBufferQueue_test.cpp
+@@ -18,9 +18,12 @@
+ 
+ #include <gui/BLASTBufferQueue.h>
+ 
++#include <android-base/properties.h>
++#include <android-base/scopeguard.h>
+ #include <android-base/thread_annotations.h>
+ #include <android/gui/BnTransactionReadyCallback.h>
+ #include <android/hardware/graphics/common/1.2/types.h>
++#include <android/hardware_buffer.h>
+ #include <gui/AidlUtil.h>
+ #include <gui/BufferQueueCore.h>
+ #include <gui/BufferQueueProducer.h>
+@@ -1635,6 +1638,147 @@ TEST_F(BLASTBufferQueueTest, TransformHint) {
+     adapter.waitForCallbacks();
+ }
+ 
++TEST_F(BLASTBufferQueueTest, Tb132fuEglDefaultsFollowSurfaceViewBeforeFirstSwap) {
++    if (base::GetProperty("ro.product.vendor.device", "") != "TB132FU") GTEST_SKIP();
++    mSurfaceControl->setTransformHint(0);
++    auto queue = sp<BLASTBufferQueue>::make("abc SurfaceView[resize]", false);
++    ASSERT_TRUE(queue->update(mSurfaceControl, 854, 480, PIXEL_FORMAT_OPAQUE).isOk());
++    auto surface = queue->getSurface(true);
++    ANativeWindow* window = surface.get();
++    ASSERT_EQ(OK, native_window_api_connect(window, NATIVE_WINDOW_API_EGL));
++    auto disconnect = base::make_scope_guard(
++            [&] { EXPECT_EQ(OK, native_window_api_disconnect(window, NATIVE_WINDOW_API_EGL)); });
++    ASSERT_EQ(OK, surface->setBuffersFormat(PIXEL_FORMAT_RGBA_1010102));
++    constexpr uint64_t maliUsage =
++            uint64_t{AHARDWAREBUFFER_USAGE_VENDOR_10} | GRALLOC_USAGE_HW_RENDER;
++    ASSERT_EQ(OK, surface->setUsage(maliUsage));
++    ASSERT_EQ(OK, surface->setBuffersDataSpace(ui::Dataspace::V0_SRGB));
++    ASSERT_EQ(OK, surface->setBuffersDimensions(854, 480));
++    ASSERT_TRUE(queue->update(mSurfaceControl, 1280, 720, PIXEL_FORMAT_OPAQUE).isOk());
++
++    // An app can query EGL_WIDTH/EGL_HEIGHT before Mali asks for the same
++    // dimensions. Neither caller should get a mixture of two sizes.
++    int hint = -1, width = -1, height = -1;
++    ASSERT_EQ(OK, window->query(window, NATIVE_WINDOW_DEFAULT_WIDTH, &width));
++    EXPECT_EQ(1280, width);
++    ASSERT_TRUE(queue->update(mSurfaceControl, 1920, 1080, PIXEL_FORMAT_OPAQUE).isOk());
++    ASSERT_EQ(OK, window->query(window, NATIVE_WINDOW_DEFAULT_HEIGHT, &height));
++    EXPECT_EQ(720, height);
++    ASSERT_EQ(OK, window->query(window, NATIVE_WINDOW_TRANSFORM_HINT, &hint));
++    EXPECT_EQ(0, hint);
++    ASSERT_EQ(OK, window->query(window, NATIVE_WINDOW_DEFAULT_WIDTH, &width));
++    ASSERT_EQ(OK, window->query(window, NATIVE_WINDOW_DEFAULT_HEIGHT, &height));
++    EXPECT_EQ(1280, width);
++    EXPECT_EQ(720, height);
++    ASSERT_EQ(OK, native_window_set_buffers_dimensions(window, width, height));
++
++    // Explicit dimensions still win. Return the original fence without touching the pixels.
++    ANativeWindowBuffer* buffer = nullptr;
++    int fence = -1;
++    ASSERT_EQ(OK, window->dequeueBuffer(window, &buffer, &fence));
++    EXPECT_EQ(1280, buffer->width);
++    EXPECT_EQ(720, buffer->height);
++    EXPECT_EQ(OK, window->query(window, NATIVE_WINDOW_TRANSFORM_HINT, &hint));
++    EXPECT_EQ(OK, window->query(window, NATIVE_WINDOW_DEFAULT_HEIGHT, &height));
++    EXPECT_EQ(720, height);
++    ASSERT_EQ(OK, window->cancelBuffer(window, buffer, fence));
++
++    auto expectSize = [&](int w, int h) {
++        ASSERT_EQ(OK, window->query(window, NATIVE_WINDOW_TRANSFORM_HINT, &hint));
++        ASSERT_EQ(OK, window->query(window, NATIVE_WINDOW_DEFAULT_HEIGHT, &height));
++        ASSERT_EQ(OK, window->query(window, NATIVE_WINDOW_DEFAULT_WIDTH, &width));
++        EXPECT_EQ(w, width);
++        EXPECT_EQ(h, height);
++        ASSERT_EQ(OK, native_window_set_buffers_dimensions(window, width, height));
++        ASSERT_EQ(OK, window->dequeueBuffer(window, &buffer, &fence));
++        EXPECT_EQ(w, buffer->width);
++        EXPECT_EQ(h, buffer->height);
++        ASSERT_EQ(OK, window->cancelBuffer(window, buffer, fence));
++    };
++    expectSize(1920, 1080);
++    ASSERT_TRUE(queue->update(mSurfaceControl, 2560, 1440, PIXEL_FORMAT_OPAQUE).isOk());
++    expectSize(2560, 1440);
++    ASSERT_TRUE(queue->update(mSurfaceControl, 854, 480, PIXEL_FORMAT_OPAQUE).isOk());
++    expectSize(854, 480);
++}
++
++TEST_F(BLASTBufferQueueTest, Tb132fuEglDefaultsRespectOverridesAndNonVideoSizes) {
++    mSurfaceControl->setTransformHint(0);
++    auto queue = sp<BLASTBufferQueue>::make("abc SurfaceView[controls]", false);
++    ASSERT_TRUE(queue->update(mSurfaceControl, 854, 480, PIXEL_FORMAT_OPAQUE).isOk());
++    auto surface = queue->getSurface(true);
++    ANativeWindow* window = surface.get();
++    ASSERT_EQ(OK, native_window_api_connect(window, NATIVE_WINDOW_API_EGL));
++    auto disconnect = base::make_scope_guard(
++            [&] { EXPECT_EQ(OK, native_window_api_disconnect(window, NATIVE_WINDOW_API_EGL)); });
++    auto check = [&](int w = 854, int h = 480) {
++        int hint = -1, width = -1, height = -1;
++        ASSERT_EQ(OK, window->query(window, NATIVE_WINDOW_TRANSFORM_HINT, &hint));
++        ASSERT_EQ(OK, window->query(window, NATIVE_WINDOW_DEFAULT_WIDTH, &width));
++        ASSERT_EQ(OK, window->query(window, NATIVE_WINDOW_DEFAULT_HEIGHT, &height));
++        EXPECT_EQ(w, width);
++        EXPECT_EQ(h, height);
++    };
++    ASSERT_EQ(OK, surface->setBuffersFormat(PIXEL_FORMAT_RGBA_8888));
++    ASSERT_EQ(OK, surface->setUsage(GRALLOC_USAGE_HW_RENDER));
++    ASSERT_TRUE(queue->update(mSurfaceControl, 1280, 720, PIXEL_FORMAT_OPAQUE).isOk());
++    check();
++    ASSERT_EQ(OK, surface->setBuffersFormat(PIXEL_FORMAT_RGBA_1010102));
++    ASSERT_EQ(OK, native_window_set_buffers_user_dimensions(window, 640, 360));
++    check(640, 360);
++    ASSERT_EQ(OK, native_window_set_buffers_user_dimensions(window, 0, 0));
++    ASSERT_EQ(OK, surface->setUsage(GRALLOC_USAGE_HW_RENDER | GRALLOC_USAGE_PROTECTED));
++    check();
++    ASSERT_EQ(OK,
++              surface->setUsage(uint64_t{AHARDWAREBUFFER_USAGE_FRONT_BUFFER} |
++                                GRALLOC_USAGE_HW_RENDER));
++    check();
++    ASSERT_EQ(OK, surface->setUsage(GRALLOC_USAGE_HW_RENDER));
++    ASSERT_EQ(OK, surface->setBuffersDataSpace(ui::Dataspace::BT2020_PQ));
++    check();
++    ASSERT_EQ(OK, surface->setBuffersDataSpace(ui::Dataspace::UNKNOWN));
++    ASSERT_EQ(OK, surface->setBuffersTransform(NATIVE_WINDOW_TRANSFORM_ROT_90));
++    check();
++    ASSERT_EQ(OK, surface->setBuffersTransform(0));
++    const Rect crop(640, 360);
++    ASSERT_EQ(OK, surface->setCrop(&crop));
++    check();
++    ASSERT_EQ(OK, surface->setCrop(nullptr));
++    ASSERT_EQ(OK, surface->setScalingMode(NATIVE_WINDOW_SCALING_MODE_SCALE_TO_WINDOW));
++    check();
++    ASSERT_EQ(OK, surface->setScalingMode(NATIVE_WINDOW_SCALING_MODE_FREEZE));
++    ASSERT_TRUE(queue->update(mSurfaceControl, 1080, 1920, PIXEL_FORMAT_OPAQUE).isOk());
++    check();
++}
++
++TEST_F(BLASTBufferQueueTest, Tb132fuEglDefaultsRequireLocalLiveEglSurfaceView) {
++    mSurfaceControl->setTransformHint(0);
++    auto checkUnchanged = [&](int api, bool view, bool withHandle, bool destroy) {
++        auto queue = sp<BLASTBufferQueue>::make(view ? "abc SurfaceView[controls]" : "VRI", !view);
++        ASSERT_TRUE(queue->update(mSurfaceControl, 854, 480, PIXEL_FORMAT_OPAQUE).isOk());
++        auto surface = queue->getSurface(withHandle);
++        ANativeWindow* window = surface.get();
++        ASSERT_EQ(OK, native_window_api_connect(window, api));
++        auto disconnect = base::make_scope_guard(
++                [&] { EXPECT_EQ(OK, native_window_api_disconnect(window, api)); });
++        ASSERT_EQ(OK, surface->setBuffersFormat(PIXEL_FORMAT_RGBA_1010102));
++        ASSERT_EQ(OK, surface->setUsage(GRALLOC_USAGE_HW_RENDER));
++        ASSERT_TRUE(queue->update(mSurfaceControl, 1280, 720, PIXEL_FORMAT_OPAQUE).isOk());
++        if (destroy) surface->destroy();
++        int width = -1, height = -1;
++        ASSERT_EQ(OK, window->query(window, NATIVE_WINDOW_DEFAULT_WIDTH, &width));
++        ASSERT_EQ(OK, window->query(window, NATIVE_WINDOW_DEFAULT_HEIGHT, &height));
++        EXPECT_EQ(854, width);
++        EXPECT_EQ(480, height);
++    };
++    checkUnchanged(NATIVE_WINDOW_API_CAMERA, true, true, false);
++    checkUnchanged(NATIVE_WINDOW_API_MEDIA, true, true, false);
++    checkUnchanged(NATIVE_WINDOW_API_CPU, true, true, false);
++    checkUnchanged(NATIVE_WINDOW_API_EGL, false, true, false);
++    checkUnchanged(NATIVE_WINDOW_API_EGL, true, false, false);
++    checkUnchanged(NATIVE_WINDOW_API_EGL, true, true, true);
++}
++
+ TEST_F(BLASTBufferQueueTest, SetCornerRadiiCallback) {
+     gui::CornerRadii capturedRadii;
+     bool callbackInvoked = false;
 diff --git a/libs/renderengine/include/renderengine/LayerSettings.h b/libs/renderengine/include/renderengine/LayerSettings.h
 index 1fedaac7c0b23e34422486545a7d74eec79db812..c1a5622d716fdd276528637077aa6d9b36aab7fa 100644
 --- a/libs/renderengine/include/renderengine/LayerSettings.h
