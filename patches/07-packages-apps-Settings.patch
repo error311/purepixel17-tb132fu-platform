@@ -276,15 +276,18 @@ index 3eb8dbdb95f1557ed5d3c439797c52ea17c41a18..b4bf148e0e105df1b03c2b905299552d
  </resources>
 diff --git a/res/values/tb132fu_charging_details.xml b/res/values/tb132fu_charging_details.xml
 new file mode 100644
-index 0000000000000000000000000000000000000000..170cc6248edc9be42c22fc59a50ae7721001ad5e
+index 0000000000000000000000000000000000000000..3de8a42f73be4285c0e22fc5c6afc76e871e5211
 --- /dev/null
 +++ b/res/values/tb132fu_charging_details.xml
-@@ -0,0 +1,36 @@
+@@ -0,0 +1,39 @@
 +<?xml version="1.0" encoding="utf-8"?>
 +<!-- SPDX-License-Identifier: Apache-2.0 -->
 +<resources>
 +    <string name="tb132fu_charging_details_title">Charging details</string>
-+    <string name="tb132fu_charging_details_summary">Power source, input limits and battery temperature</string>
++    <string name="tb132fu_charging_details_summary">Battery current, power source and input limits</string>
++    <string name="tb132fu_charging_current">Battery current</string>
++    <string name="tb132fu_charging_into_cell">%1$s A into battery</string>
++    <string name="tb132fu_charging_from_cell">%1$s A from battery</string>
 +    <string name="tb132fu_charging_status">Charging status</string>
 +    <string name="tb132fu_charging_source">Power source</string>
 +    <string name="tb132fu_charging_battery">Battery</string>
@@ -294,7 +297,7 @@ index 0000000000000000000000000000000000000000..170cc6248edc9be42c22fc59a50ae772
 +    <string name="tb132fu_charging_input">Reported input limits</string>
 +    <string name="tb132fu_charging_vmax">Maximum voltage</string>
 +    <string name="tb132fu_charging_imax">Maximum current</string>
-+    <string name="tb132fu_charging_footer">Input limits can change as the charger and tablet adjust power. Actual voltage and current may be lower.</string>
++    <string name="tb132fu_charging_footer">Tap Battery current to refresh the net flow into or out of the battery. The maximums show input limits. Actual USB draw can be lower.</string>
 +    <string name="tb132fu_charging_usb">USB</string>
 +    <string name="tb132fu_charging_ac">Power adapter</string>
 +    <string name="tb132fu_charging_wireless">Wireless charger</string>
@@ -768,10 +771,10 @@ index f92158ee8b6a81a81e292485e0d930b2051eda5d..111c1a67c9a1a4232f2adbaffe848e02
              android:title="@string/game_controller_settings_title"
 diff --git a/res/xml/tb132fu_charging_details.xml b/res/xml/tb132fu_charging_details.xml
 new file mode 100644
-index 0000000000000000000000000000000000000000..c0a2d5efb156fbec8efe1013c01896f623dda359
+index 0000000000000000000000000000000000000000..0fbc61a81b1d0d62dacf4d759f292c8f4e4d2af6
 --- /dev/null
 +++ b/res/xml/tb132fu_charging_details.xml
-@@ -0,0 +1,62 @@
+@@ -0,0 +1,66 @@
 +<?xml version="1.0" encoding="utf-8"?>
 +<!-- SPDX-License-Identifier: Apache-2.0 -->
 +<PreferenceScreen
@@ -787,6 +790,10 @@ index 0000000000000000000000000000000000000000..c0a2d5efb156fbec8efe1013c01896f6
 +            android:title="@string/tb132fu_charging_status"
 +            android:icon="@drawable/ic_battery_charger"
 +            android:selectable="false" />
++        <Preference
++            android:key="charging_current"
++            android:title="@string/tb132fu_charging_current"
++            settings:searchable="false" />
 +        <Preference
 +            android:key="charging_source"
 +            android:title="@string/tb132fu_charging_source"
@@ -2717,10 +2724,10 @@ index 0000000000000000000000000000000000000000..4cfda8ce6306fe46e35ed09bbf47eec4
 +}
 diff --git a/src/com/android/settings/fuelgauge/ChargingDetailsFragment.java b/src/com/android/settings/fuelgauge/ChargingDetailsFragment.java
 new file mode 100644
-index 0000000000000000000000000000000000000000..fa24b9819b852275db7a5814a96ee44be6a1a99e
+index 0000000000000000000000000000000000000000..9067cc33966d6d304843f84eb8f12044faadccb0
 --- /dev/null
 +++ b/src/com/android/settings/fuelgauge/ChargingDetailsFragment.java
-@@ -0,0 +1,143 @@
+@@ -0,0 +1,198 @@
 +/*
 + * SPDX-License-Identifier: Apache-2.0
 + */
@@ -2733,6 +2740,7 @@ index 0000000000000000000000000000000000000000..fa24b9819b852275db7a5814a96ee44b
 +import android.content.Context;
 +import android.content.Intent;
 +import android.content.IntentFilter;
++import android.os.BatteryManager;
 +import android.os.SystemProperties;
 +
 +import androidx.preference.Preference;
@@ -2741,11 +2749,13 @@ index 0000000000000000000000000000000000000000..fa24b9819b852275db7a5814a96ee44b
 +import com.android.settings.dashboard.DashboardFragment;
 +import com.android.settings.search.BaseSearchIndexProvider;
 +import com.android.settingslib.search.SearchIndexable;
++import com.android.settingslib.utils.ThreadUtils;
 +
 +import java.math.BigDecimal;
 +import java.text.NumberFormat;
++import java.util.concurrent.Executor;
 +
-+/** Displays Android's latest battery report without polling hardware or keeping a service alive. */
++/** Shows the latest battery report and a separate, on-demand net battery current. */
 +@SearchIndexable
 +public final class ChargingDetailsFragment extends DashboardFragment {
 +    private static final String TAG = "ChargingDetails";
@@ -2759,6 +2769,10 @@ index 0000000000000000000000000000000000000000..fa24b9819b852275db7a5814a96ee44b
 +    };
 +    private boolean mListening;
 +    private String mSummary;
++    private ChargingSnapshot mReading;
++    private boolean mHasReport;
++    private int mRequest;
++    private boolean mPending;
 +
 +    @Override
 +    public int getMetricsCategory() {
@@ -2791,6 +2805,12 @@ index 0000000000000000000000000000000000000000..fa24b9819b852275db7a5814a96ee44b
 +                    getText(R.string.tb132fu_charging_details_title), mSummary));
 +            return true;
 +        });
++        findPreference("charging_current").setOnPreferenceClickListener(pref -> {
++            if (mListening && !mPending && mReading != null) {
++                refreshCurrent();
++            }
++            return true;
++        });
 +        mListening = true;
 +        Intent sticky = requireContext().registerReceiver(mReceiver,
 +                new IntentFilter(Intent.ACTION_BATTERY_CHANGED), Context.RECEIVER_NOT_EXPORTED);
@@ -2803,6 +2823,9 @@ index 0000000000000000000000000000000000000000..fa24b9819b852275db7a5814a96ee44b
 +            mListening = false;
 +            requireContext().unregisterReceiver(mReceiver);
 +        }
++        mRequest++;
++        mPending = false;
++        mReading = null;
 +        mSummary = null;
 +        super.onStop();
 +    }
@@ -2829,7 +2852,42 @@ index 0000000000000000000000000000000000000000..fa24b9819b852275db7a5814a96ee44b
 +
 +    private void display(Intent intent) {
 +        final int limit = SystemProperties.getInt(ChargeLimitPreferenceController.PROPERTY, -1);
-+        ChargingSnapshot data = ChargingSnapshot.from(intent == null ? new Intent() : intent, limit);
++        mHasReport = intent != null;
++        mReading = ChargingSnapshot.from(intent == null ? new Intent() : intent, limit);
++        // Drop the previous reading as soon as the power state changes.
++        render(mReading, Integer.MIN_VALUE);
++        refreshCurrent();
++    }
++
++    private void refreshCurrent() {
++        final int request = ++mRequest;
++        final Executor main = requireContext().getMainExecutor();
++        final BatteryManager manager = requireContext().getSystemService(BatteryManager.class);
++        mPending = true;
++        ThreadUtils.postOnBackgroundThread(() -> {
++            final int current = readCurrent(manager);
++            main.execute(() -> {
++                // Ignore reads from an older cable state or a previous screen lifetime.
++                if (mListening && request == mRequest) {
++                    mPending = false;
++                    render(mReading, current);
++                }
++            });
++        });
++    }
++
++    private static int readCurrent(BatteryManager manager) {
++        if (manager != null) {
++            try {
++                return manager.getIntProperty(BatteryManager.BATTERY_PROPERTY_CURRENT_NOW);
++            } catch (RuntimeException unavailable) {
++                // A failed health service query must not leave an old sample visible.
++            }
++        }
++        return Integer.MIN_VALUE;
++    }
++
++    private void render(ChargingSnapshot data, int current) {
 +        StringBuilder text = new StringBuilder(getText(R.string.tb132fu_charging_details_title));
 +        String status = getString(data.status);
 +        if (data.level >= 0) {
@@ -2837,6 +2895,10 @@ index 0000000000000000000000000000000000000000..fa24b9819b852275db7a5814a96ee44b
 +                    NumberFormat.getPercentInstance().format(data.level / 100.0));
 +        }
 +        row("charging_status", status, text, true);
++        String flow = ChargingSnapshot.available(current)
++                ? format(Math.abs(current), 6, 3, ChargingSnapshot.currentUnit(current))
++                : getString(R.string.battery_cycle_count_not_available);
++        row("charging_current", flow, text, true);
 +        row("charging_source", getText(data.source), text, data.connected());
 +        boolean plugged = data.connected();
 +        findPreference("charging_input").setVisible(plugged);
@@ -2851,7 +2913,7 @@ index 0000000000000000000000000000000000000000..fa24b9819b852275db7a5814a96ee44b
 +                text, true);
 +        row("charging_limit", getText(data.chargeLimit), text, true);
 +        // Only the displayed, allowlisted values are copied. Never include the raw broadcast.
-+        mSummary = intent == null ? null : text.toString();
++        mSummary = mHasReport ? text.toString() : null;
 +        findPreference("charging_copy").setEnabled(mSummary != null);
 +    }
 +
@@ -2866,10 +2928,10 @@ index 0000000000000000000000000000000000000000..fa24b9819b852275db7a5814a96ee44b
 +}
 diff --git a/src/com/android/settings/fuelgauge/ChargingSnapshot.java b/src/com/android/settings/fuelgauge/ChargingSnapshot.java
 new file mode 100644
-index 0000000000000000000000000000000000000000..a9c65f670c6c2ef7b61a0ec4d9e1bf6feba6d34c
+index 0000000000000000000000000000000000000000..260b6c5fda352bfc5404e82aa5f929afc6adb59b
 --- /dev/null
 +++ b/src/com/android/settings/fuelgauge/ChargingSnapshot.java
-@@ -0,0 +1,111 @@
+@@ -0,0 +1,123 @@
 +/*
 + * SPDX-License-Identifier: Apache-2.0
 + */
@@ -2975,6 +3037,18 @@ index 0000000000000000000000000000000000000000..a9c65f670c6c2ef7b61a0ec4d9e1bf6f
 +            default:
 +                return R.string.battery_cycle_count_not_available;
 +        }
++    }
++
++    // Android supplies a signed current in µA. A connected tablet can still discharge.
++    static int currentUnit(int microamps) {
++        if (!available(microamps)) {
++            return R.string.battery_cycle_count_not_available;
++        }
++        if (microamps == 0) {
++            return R.string.tb132fu_charging_amperes;
++        }
++        return microamps > 0 ? R.string.tb132fu_charging_into_cell
++                : R.string.tb132fu_charging_from_cell;
 +    }
 +
 +    static boolean available(int reading) {
@@ -5768,10 +5842,10 @@ index 0000000000000000000000000000000000000000..eed7c768372fab6301a4198e1dea302e
 +}
 diff --git a/tests/robotests/src/com/android/settings/fuelgauge/ChargingSnapshotTest.java b/tests/robotests/src/com/android/settings/fuelgauge/ChargingSnapshotTest.java
 new file mode 100644
-index 0000000000000000000000000000000000000000..4ab13fbf48d3d9f692aa511bc0267ced4d5b7a19
+index 0000000000000000000000000000000000000000..cc15b3965d3989dfce65d4718e92da2a4c64cfeb
 --- /dev/null
 +++ b/tests/robotests/src/com/android/settings/fuelgauge/ChargingSnapshotTest.java
-@@ -0,0 +1,74 @@
+@@ -0,0 +1,83 @@
 +/*
 + * SPDX-License-Identifier: Apache-2.0
 + */
@@ -5793,6 +5867,15 @@ index 0000000000000000000000000000000000000000..4ab13fbf48d3d9f692aa511bc0267ced
 +import org.junit.Test;
 +
 +public final class ChargingSnapshotTest {
++    @Test
++    public void netFlow_usesSignedGaugeReadingEvenAtFullOrWhenUsbIsConnected() {
++        assertEquals(R.string.tb132fu_charging_into_cell, ChargingSnapshot.currentUnit(543000));
++        assertEquals(R.string.tb132fu_charging_from_cell, ChargingSnapshot.currentUnit(-506000));
++        assertEquals(R.string.tb132fu_charging_amperes, ChargingSnapshot.currentUnit(0));
++        assertEquals(R.string.battery_cycle_count_not_available,
++                ChargingSnapshot.currentUnit(Integer.MIN_VALUE));
++    }
++
 +    private static ChargingSnapshot plugged(int status, int health) {
 +        return new ChargingSnapshot(BATTERY_PLUGGED_USB, status, health, 0, 80, 100,
 +                255, 4100, 1450000, 5000000, 80);
