@@ -274,6 +274,48 @@ index 3eb8dbdb95f1557ed5d3c439797c52ea17c41a18..b4bf148e0e105df1b03c2b905299552d
 +    <string name="tb132fu_auto_desktop_title">Auto desktop mode with keyboard</string>
 +    <string name="tb132fu_auto_desktop_summary">Switch to desktop mode automatically with the keyboard cover or compatible peripherals</string>
  </resources>
+diff --git a/res/values/tb132fu_charging_details.xml b/res/values/tb132fu_charging_details.xml
+new file mode 100644
+index 0000000000000000000000000000000000000000..170cc6248edc9be42c22fc59a50ae7721001ad5e
+--- /dev/null
++++ b/res/values/tb132fu_charging_details.xml
+@@ -0,0 +1,36 @@
++<?xml version="1.0" encoding="utf-8"?>
++<!-- SPDX-License-Identifier: Apache-2.0 -->
++<resources>
++    <string name="tb132fu_charging_details_title">Charging details</string>
++    <string name="tb132fu_charging_details_summary">Power source, input limits and battery temperature</string>
++    <string name="tb132fu_charging_status">Charging status</string>
++    <string name="tb132fu_charging_source">Power source</string>
++    <string name="tb132fu_charging_battery">Battery</string>
++    <string name="tb132fu_charging_temperature">Battery temperature</string>
++    <string name="tb132fu_charging_battery_voltage">Battery voltage</string>
++    <string name="tb132fu_charging_limit">Charge limit</string>
++    <string name="tb132fu_charging_input">Reported input limits</string>
++    <string name="tb132fu_charging_vmax">Maximum voltage</string>
++    <string name="tb132fu_charging_imax">Maximum current</string>
++    <string name="tb132fu_charging_footer">Input limits can change as the charger and tablet adjust power. Actual voltage and current may be lower.</string>
++    <string name="tb132fu_charging_usb">USB</string>
++    <string name="tb132fu_charging_ac">Power adapter</string>
++    <string name="tb132fu_charging_wireless">Wireless charger</string>
++    <string name="tb132fu_charging_dock">Dock</string>
++    <string name="tb132fu_charging_disconnected">Unplugged</string>
++    <string name="tb132fu_charging_active">Charging</string>
++    <string name="tb132fu_charging_full">Fully charged</string>
++    <string name="tb132fu_charging_inactive">Connected, not charging</string>
++    <string name="tb132fu_charging_hot">Charging paused · Battery too warm</string>
++    <string name="tb132fu_charging_cold">Charging paused · Battery too cold</string>
++    <string name="tb132fu_charging_invalid">Check charger or cable</string>
++    <string name="tb132fu_charging_enabled">80% limit enabled</string>
++    <string name="tb132fu_charging_limit_off">Off</string>
++    <string name="tb132fu_charging_volts">%1$s V</string>
++    <string name="tb132fu_charging_amperes">%1$s A</string>
++    <string name="tb132fu_charging_celsius">%1$s °C</string>
++    <string name="tb132fu_charging_state_level">%1$s · %2$s</string>
++    <string name="tb132fu_charging_copy">Copy charging details</string>
++    <string name="tb132fu_charging_copy_hint">Includes the readings shown here. Device identifiers and logs stay private.</string>
++    <string name="tb132fu_charging_copy_line">%1$s · %2$s</string>
++</resources>
 diff --git a/res/values/tb132fu_color_management.xml b/res/values/tb132fu_color_management.xml
 new file mode 100644
 index 0000000000000000000000000000000000000000..efed3b8d801de009d2effbbea1c9c0ff20a0b70f
@@ -609,7 +651,7 @@ index 41f7733cfb2bf33e2e3ac859789dca1ca63a26ae..45747be57bfc971f971d0fb5ad00041c
      <Preference
          android:key="os_firmware_version"
 diff --git a/res/xml/power_usage_summary.xml b/res/xml/power_usage_summary.xml
-index 898a9899e612b1af451e071303e58bd13438e1cb..8b45d051f00a61ebdd9cf0b8abc7b0d4ec437eea 100644
+index 898a9899e612b1af451e071303e58bd13438e1cb..0d7204cee6e65602c3dbe9bb38c50a5c1c7534b7 100644
 --- a/res/xml/power_usage_summary.xml
 +++ b/res/xml/power_usage_summary.xml
 @@ -44,6 +44,9 @@
@@ -622,10 +664,17 @@ index 898a9899e612b1af451e071303e58bd13438e1cb..8b45d051f00a61ebdd9cf0b8abc7b0d4
      <com.android.settingslib.widget.UntitledPreferenceCategory
          android:key="power_usage_summary_category">
          <Preference
-@@ -66,6 +69,13 @@
+@@ -66,6 +69,20 @@
              android:title="@string/smart_battery_manager_title"
              settings:controller="com.android.settings.fuelgauge.batterytip.BatteryManagerPreferenceController"
              settings:keywords="@string/keywords_battery_adaptive_preferences" />
++
++        <Preference
++            android:fragment="com.android.settings.fuelgauge.ChargingDetailsFragment"
++            android:key="tb132fu_charging_details"
++            android:title="@string/tb132fu_charging_details_title"
++            android:summary="@string/tb132fu_charging_details_summary"
++            settings:controller="com.android.settings.fuelgauge.BatteryHealthEntryPreferenceController" />
 +
 +        <Preference
 +            android:fragment="com.android.settings.fuelgauge.BatteryHealthFragment"
@@ -717,6 +766,74 @@ index f92158ee8b6a81a81e292485e0d930b2051eda5d..111c1a67c9a1a4232f2adbaffe848e02
          <Preference
              android:key="game_controller_settings"
              android:title="@string/game_controller_settings_title"
+diff --git a/res/xml/tb132fu_charging_details.xml b/res/xml/tb132fu_charging_details.xml
+new file mode 100644
+index 0000000000000000000000000000000000000000..c0a2d5efb156fbec8efe1013c01896f623dda359
+--- /dev/null
++++ b/res/xml/tb132fu_charging_details.xml
+@@ -0,0 +1,62 @@
++<?xml version="1.0" encoding="utf-8"?>
++<!-- SPDX-License-Identifier: Apache-2.0 -->
++<PreferenceScreen
++    xmlns:android="http://schemas.android.com/apk/res/android"
++    xmlns:settings="http://schemas.android.com/apk/res-auto"
++    android:key="tb132fu_charging_details_screen"
++    android:title="@string/tb132fu_charging_details_title">
++
++    <com.android.settingslib.widget.UntitledPreferenceCategory
++        android:key="charging_summary">
++        <Preference
++            android:key="charging_status"
++            android:title="@string/tb132fu_charging_status"
++            android:icon="@drawable/ic_battery_charger"
++            android:selectable="false" />
++        <Preference
++            android:key="charging_source"
++            android:title="@string/tb132fu_charging_source"
++            android:selectable="false" />
++    </com.android.settingslib.widget.UntitledPreferenceCategory>
++
++    <PreferenceCategory
++        android:key="charging_input"
++        android:title="@string/tb132fu_charging_input">
++        <Preference
++            android:key="charging_vmax"
++            android:title="@string/tb132fu_charging_vmax"
++            android:selectable="false" />
++        <Preference
++            android:key="charging_imax"
++            android:title="@string/tb132fu_charging_imax"
++            android:selectable="false" />
++    </PreferenceCategory>
++
++    <PreferenceCategory
++        android:key="charging_battery"
++        android:title="@string/tb132fu_charging_battery">
++        <Preference
++            android:key="charging_temperature"
++            android:title="@string/tb132fu_charging_temperature"
++            android:selectable="false" />
++        <Preference
++            android:key="charging_battery_voltage"
++            android:title="@string/tb132fu_charging_battery_voltage"
++            android:selectable="false" />
++        <Preference
++            android:key="charging_limit"
++            android:title="@string/tb132fu_charging_limit"
++            android:selectable="false" />
++    </PreferenceCategory>
++
++    <Preference
++        android:key="charging_copy"
++        android:title="@string/tb132fu_charging_copy"
++        android:summary="@string/tb132fu_charging_copy_hint"
++        settings:searchable="false" />
++
++    <com.android.settingslib.widget.FooterPreference
++        android:key="charging_footer"
++        android:title="@string/tb132fu_charging_footer"
++        settings:searchable="false" />
++</PreferenceScreen>
 diff --git a/src/com/android/settings/accounts/AccountDashboardFragment.java b/src/com/android/settings/accounts/AccountDashboardFragment.java
 index 8f037ac2a6c6b0bf379a5bb426635a4dd43520e5..ef64920ba4c037525d97c8ec266bcec4fb93aff8 100644
 --- a/src/com/android/settings/accounts/AccountDashboardFragment.java
@@ -774,22 +891,24 @@ index 2dad065e8d22797c2d22e8638305815cb775e008..dfa86eb6fdfd4668bc2f2dc2e975b439
              }
          } else {
 diff --git a/src/com/android/settings/core/gateway/SettingsGateway.java b/src/com/android/settings/core/gateway/SettingsGateway.java
-index 4b9886207aad7d83013c99858f6de80f863dfd49..f549a1500434060790b52044e70fe78c689a9a85 100644
+index 4b9886207aad7d83013c99858f6de80f863dfd49..f0d0a9c0944363a0711b0701c9b37f4b06c29ba6 100644
 --- a/src/com/android/settings/core/gateway/SettingsGateway.java
 +++ b/src/com/android/settings/core/gateway/SettingsGateway.java
-@@ -123,6 +123,7 @@ import com.android.settings.display.darkmode.DarkModeSettingsFragment;
+@@ -123,6 +123,8 @@ import com.android.settings.display.darkmode.DarkModeSettingsFragment;
  import com.android.settings.dream.DreamSettings;
  import com.android.settings.enterprise.EnterprisePrivacySettings;
  import com.android.settings.fuelgauge.AdvancedPowerUsageDetail;
 +import com.android.settings.fuelgauge.BatteryHealthFragment;
++import com.android.settings.fuelgauge.ChargingDetailsFragment;
  import com.android.settings.fuelgauge.batterysaver.BatterySaverScheduleSettings;
  import com.android.settings.fuelgauge.batterysaver.BatterySaverSettings;
  import com.android.settings.fuelgauge.batteryusage.PowerUsageAdvanced;
-@@ -484,6 +485,7 @@ public class SettingsGateway {
+@@ -484,6 +486,8 @@ public class SettingsGateway {
          SecurityInformationFragment.class.getName(),
          SecurityTimelineFragment.class.getName(),
          StatusBarSettings.class.getName(),
 +        BatteryHealthFragment.class.getName(),
++        ChargingDetailsFragment.class.getName(),
      };
  
      public static final String[] SETTINGS_FOR_RESTRICTED = {
@@ -2594,6 +2713,272 @@ index 0000000000000000000000000000000000000000..4cfda8ce6306fe46e35ed09bbf47eec4
 +            Log.e(TAG, "Unable to update charge limit", exception);
 +            return false;
 +        }
++    }
++}
+diff --git a/src/com/android/settings/fuelgauge/ChargingDetailsFragment.java b/src/com/android/settings/fuelgauge/ChargingDetailsFragment.java
+new file mode 100644
+index 0000000000000000000000000000000000000000..fa24b9819b852275db7a5814a96ee44be6a1a99e
+--- /dev/null
++++ b/src/com/android/settings/fuelgauge/ChargingDetailsFragment.java
+@@ -0,0 +1,143 @@
++/*
++ * SPDX-License-Identifier: Apache-2.0
++ */
++package com.android.settings.fuelgauge;
++
++import android.app.settings.SettingsEnums;
++import android.content.BroadcastReceiver;
++import android.content.ClipData;
++import android.content.ClipboardManager;
++import android.content.Context;
++import android.content.Intent;
++import android.content.IntentFilter;
++import android.os.SystemProperties;
++
++import androidx.preference.Preference;
++
++import com.android.settings.R;
++import com.android.settings.dashboard.DashboardFragment;
++import com.android.settings.search.BaseSearchIndexProvider;
++import com.android.settingslib.search.SearchIndexable;
++
++import java.math.BigDecimal;
++import java.text.NumberFormat;
++
++/** Displays Android's latest battery report without polling hardware or keeping a service alive. */
++@SearchIndexable
++public final class ChargingDetailsFragment extends DashboardFragment {
++    private static final String TAG = "ChargingDetails";
++    private final BroadcastReceiver mReceiver = new BroadcastReceiver() {
++        @Override
++        public void onReceive(Context context, Intent intent) {
++            if (mListening && Intent.ACTION_BATTERY_CHANGED.equals(intent.getAction())) {
++                display(intent);
++            }
++        }
++    };
++    private boolean mListening;
++    private String mSummary;
++
++    @Override
++    public int getMetricsCategory() {
++        return SettingsEnums.SETTINGS_BATTERY_INFORMATION;
++    }
++
++    @Override
++    protected int getPreferenceScreenResId() {
++        return R.xml.tb132fu_charging_details;
++    }
++
++    @Override
++    protected String getLogTag() {
++        return TAG;
++    }
++
++    @Override
++    public void onStart() {
++        super.onStart();
++        Preference copy = findPreference("charging_copy");
++        copy.setOnPreferenceClickListener(pref -> {
++            if (!mListening || mSummary == null) {
++                return false;
++            }
++            ClipboardManager clipboard = requireContext().getSystemService(ClipboardManager.class);
++            if (clipboard == null) {
++                return false;
++            }
++            clipboard.setPrimaryClip(ClipData.newPlainText(
++                    getText(R.string.tb132fu_charging_details_title), mSummary));
++            return true;
++        });
++        mListening = true;
++        Intent sticky = requireContext().registerReceiver(mReceiver,
++                new IntentFilter(Intent.ACTION_BATTERY_CHANGED), Context.RECEIVER_NOT_EXPORTED);
++        display(sticky);
++    }
++
++    @Override
++    public void onStop() {
++        if (mListening) {
++            mListening = false;
++            requireContext().unregisterReceiver(mReceiver);
++        }
++        mSummary = null;
++        super.onStop();
++    }
++
++    private String format(int reading, int scale, int places, int unit) {
++        if (!ChargingSnapshot.available(reading)) {
++            return getString(R.string.battery_cycle_count_not_available);
++        }
++        NumberFormat number = NumberFormat.getNumberInstance();
++        number.setMaximumFractionDigits(places);
++        number.setMinimumFractionDigits(1);
++        return getString(unit, number.format(BigDecimal.valueOf(reading, scale)));
++    }
++
++    private void row(String key, CharSequence value, StringBuilder summary, boolean visible) {
++        Preference item = findPreference(key);
++        item.setVisible(visible);
++        item.setSummary(visible ? value : null);
++        if (visible) {
++            summary.append('\n').append(getString(
++                    R.string.tb132fu_charging_copy_line, item.getTitle(), value));
++        }
++    }
++
++    private void display(Intent intent) {
++        final int limit = SystemProperties.getInt(ChargeLimitPreferenceController.PROPERTY, -1);
++        ChargingSnapshot data = ChargingSnapshot.from(intent == null ? new Intent() : intent, limit);
++        StringBuilder text = new StringBuilder(getText(R.string.tb132fu_charging_details_title));
++        String status = getString(data.status);
++        if (data.level >= 0) {
++            status = getString(R.string.tb132fu_charging_state_level, status,
++                    NumberFormat.getPercentInstance().format(data.level / 100.0));
++        }
++        row("charging_status", status, text, true);
++        row("charging_source", getText(data.source), text, data.connected());
++        boolean plugged = data.connected();
++        findPreference("charging_input").setVisible(plugged);
++        findPreference("charging_footer").setVisible(plugged);
++        row("charging_vmax", format(data.maximumUv, 6, 3, R.string.tb132fu_charging_volts),
++                text, plugged);
++        row("charging_imax", format(data.maximumUa, 6, 3, R.string.tb132fu_charging_amperes),
++                text, plugged);
++        row("charging_temperature", format(data.temperatureDeciC, 1, 1,
++                R.string.tb132fu_charging_celsius), text, true);
++        row("charging_battery_voltage", format(data.cellMv, 3, 3, R.string.tb132fu_charging_volts),
++                text, true);
++        row("charging_limit", getText(data.chargeLimit), text, true);
++        // Only the displayed, allowlisted values are copied. Never include the raw broadcast.
++        mSummary = intent == null ? null : text.toString();
++        findPreference("charging_copy").setEnabled(mSummary != null);
++    }
++
++    public static final BaseSearchIndexProvider SEARCH_INDEX_DATA_PROVIDER =
++            new BaseSearchIndexProvider(R.xml.tb132fu_charging_details) {
++                @Override
++                protected boolean isPageSearchEnabled(Context context) {
++                    return context.getResources().getBoolean(
++                            R.bool.config_show_battery_health_details);
++                }
++            };
++}
+diff --git a/src/com/android/settings/fuelgauge/ChargingSnapshot.java b/src/com/android/settings/fuelgauge/ChargingSnapshot.java
+new file mode 100644
+index 0000000000000000000000000000000000000000..a9c65f670c6c2ef7b61a0ec4d9e1bf6feba6d34c
+--- /dev/null
++++ b/src/com/android/settings/fuelgauge/ChargingSnapshot.java
+@@ -0,0 +1,111 @@
++/*
++ * SPDX-License-Identifier: Apache-2.0
++ */
++package com.android.settings.fuelgauge;
++
++import android.content.Intent;
++import android.os.BatteryManager;
++
++import com.android.settings.R;
++
++/** One battery broadcast. Source limits, measured cell voltage and the care setting are distinct. */
++final class ChargingSnapshot {
++    private static final int UNKNOWN = Integer.MIN_VALUE;
++
++    final int source;
++    final int status;
++    final int level;
++    final int temperatureDeciC;
++    final int cellMv;
++    final int maximumUa;
++    final int maximumUv;
++    final int chargeLimit;
++
++    static ChargingSnapshot from(Intent intent, int chargeLimit) {
++        return new ChargingSnapshot(
++                intent.getIntExtra(BatteryManager.EXTRA_PLUGGED, UNKNOWN),
++                intent.getIntExtra(BatteryManager.EXTRA_STATUS, BatteryManager.BATTERY_STATUS_UNKNOWN),
++                intent.getIntExtra(BatteryManager.EXTRA_HEALTH, BatteryManager.BATTERY_HEALTH_UNKNOWN),
++                intent.getIntExtra(BatteryManager.EXTRA_INVALID_CHARGER, 0),
++                intent.getIntExtra(BatteryManager.EXTRA_LEVEL, UNKNOWN),
++                intent.getIntExtra(BatteryManager.EXTRA_SCALE, UNKNOWN),
++                intent.getIntExtra(BatteryManager.EXTRA_TEMPERATURE, UNKNOWN),
++                intent.getIntExtra(BatteryManager.EXTRA_VOLTAGE, UNKNOWN),
++                intent.getIntExtra(BatteryManager.EXTRA_MAX_CHARGING_CURRENT, UNKNOWN),
++                intent.getIntExtra(BatteryManager.EXTRA_MAX_CHARGING_VOLTAGE, UNKNOWN),
++                chargeLimit);
++    }
++
++    ChargingSnapshot(int plug, int state, int health, int invalid, int value, int scale,
++            int temp, int millivolts, int microamps, int microvolts, int limit) {
++        source = sourceLabel(plug);
++        status = statusLabel(plug, state, health, invalid);
++        level = value < 0 || scale <= 0 || value > scale ? -1
++                : (int) ((100L * value + scale / 2L) / scale);
++        temperatureDeciC = temp >= -500 && temp <= 1200 ? temp : UNKNOWN;
++        cellMv = millivolts > 0 && millivolts <= 6000 ? millivolts : UNKNOWN;
++        // Avoid carrying a previous charger's limits into a disconnected or ambiguous state.
++        maximumUa = connected() && microamps > 0 && microamps <= 10000000 ? microamps : UNKNOWN;
++        maximumUv = connected() && microvolts > 0 && microvolts <= 50000000 ? microvolts : UNKNOWN;
++        chargeLimit = limit == ChargeLimitPreferenceController.ENABLED_LIMIT
++                ? R.string.tb132fu_charging_enabled
++                : limit == 0 ? R.string.tb132fu_charging_limit_off
++                : R.string.battery_cycle_count_not_available;
++    }
++
++    boolean connected() {
++        return source != R.string.tb132fu_charging_disconnected
++                && source != R.string.battery_cycle_count_not_available;
++    }
++
++    private int sourceLabel(int plug) {
++        switch (plug) {
++            case 0:
++                return R.string.tb132fu_charging_disconnected;
++            case BatteryManager.BATTERY_PLUGGED_USB:
++                return R.string.tb132fu_charging_usb;
++            case BatteryManager.BATTERY_PLUGGED_AC:
++                return R.string.tb132fu_charging_ac;
++            case BatteryManager.BATTERY_PLUGGED_WIRELESS:
++                return R.string.tb132fu_charging_wireless;
++            case BatteryManager.BATTERY_PLUGGED_DOCK:
++                return R.string.tb132fu_charging_dock;
++            default:
++                return R.string.battery_cycle_count_not_available;
++        }
++    }
++
++    private int statusLabel(int plug, int state, int health, int invalid) {
++        if (plug == 0) {
++            return R.string.tb132fu_charging_disconnected;
++        }
++        if (!connected()) {
++            return R.string.battery_cycle_count_not_available;
++        }
++        switch (state) {
++            case BatteryManager.BATTERY_STATUS_CHARGING:
++                return R.string.tb132fu_charging_active;
++            case BatteryManager.BATTERY_STATUS_FULL:
++                return R.string.tb132fu_charging_full;
++            case BatteryManager.BATTERY_STATUS_NOT_CHARGING:
++            case BatteryManager.BATTERY_STATUS_DISCHARGING:
++                if (health == BatteryManager.BATTERY_HEALTH_OVERHEAT) {
++                    return R.string.tb132fu_charging_hot;
++                }
++                if (health == BatteryManager.BATTERY_HEALTH_COLD) {
++                    return R.string.tb132fu_charging_cold;
++                }
++                if (invalid > 0) {
++                    return R.string.tb132fu_charging_invalid;
++                }
++                // A configured limit alone never proves that it caused a hold.
++                return R.string.tb132fu_charging_inactive;
++            default:
++                return R.string.battery_cycle_count_not_available;
++        }
++    }
++
++    static boolean available(int reading) {
++        return reading != UNKNOWN;
 +    }
 +}
 diff --git a/src/com/android/settings/fuelgauge/GoogleBatteryHealthPreferenceController.java b/src/com/android/settings/fuelgauge/GoogleBatteryHealthPreferenceController.java
@@ -5379,6 +5764,86 @@ index 0000000000000000000000000000000000000000..eed7c768372fab6301a4198e1dea302e
 +        assertThat(SystemProperties.getInt(
 +                ChargeLimitPreferenceController.PROPERTY, -1)).isEqualTo(0);
 +        assertThat(mController.isChecked()).isFalse();
++    }
++}
+diff --git a/tests/robotests/src/com/android/settings/fuelgauge/ChargingSnapshotTest.java b/tests/robotests/src/com/android/settings/fuelgauge/ChargingSnapshotTest.java
+new file mode 100644
+index 0000000000000000000000000000000000000000..4ab13fbf48d3d9f692aa511bc0267ced4d5b7a19
+--- /dev/null
++++ b/tests/robotests/src/com/android/settings/fuelgauge/ChargingSnapshotTest.java
+@@ -0,0 +1,74 @@
++/*
++ * SPDX-License-Identifier: Apache-2.0
++ */
++package com.android.settings.fuelgauge;
++
++import static android.os.BatteryManager.BATTERY_HEALTH_COLD;
++import static android.os.BatteryManager.BATTERY_HEALTH_GOOD;
++import static android.os.BatteryManager.BATTERY_HEALTH_OVERHEAT;
++import static android.os.BatteryManager.BATTERY_PLUGGED_USB;
++import static android.os.BatteryManager.BATTERY_STATUS_CHARGING;
++import static android.os.BatteryManager.BATTERY_STATUS_FULL;
++import static android.os.BatteryManager.BATTERY_STATUS_NOT_CHARGING;
++import static org.junit.Assert.assertEquals;
++import static org.junit.Assert.assertFalse;
++import static org.junit.Assert.assertTrue;
++
++import com.android.settings.R;
++
++import org.junit.Test;
++
++public final class ChargingSnapshotTest {
++    private static ChargingSnapshot plugged(int status, int health) {
++        return new ChargingSnapshot(BATTERY_PLUGGED_USB, status, health, 0, 80, 100,
++                255, 4100, 1450000, 5000000, 80);
++    }
++
++    @Test
++    public void unplug_suppressesPreviousLimitsEvenIfStatusIsStale() {
++        ChargingSnapshot data = new ChargingSnapshot(0, BATTERY_STATUS_FULL, BATTERY_HEALTH_GOOD,
++                0, 100, 100, 222, 4335, 3000000, 11000000, 0);
++        assertFalse(data.connected());
++        assertFalse(ChargingSnapshot.available(data.maximumUa));
++        assertFalse(ChargingSnapshot.available(data.maximumUv));
++        assertEquals(R.string.tb132fu_charging_disconnected, data.status);
++    }
++
++    @Test
++    public void usb_preservesReportedLimitsAndCellVoltageSeparately() {
++        ChargingSnapshot data = plugged(BATTERY_STATUS_CHARGING, BATTERY_HEALTH_GOOD);
++        assertTrue(data.connected());
++        assertEquals(R.string.tb132fu_charging_usb, data.source);
++        assertEquals(1450000, data.maximumUa);
++        assertEquals(5000000, data.maximumUv);
++        assertEquals(4100, data.cellMv);
++        assertEquals(255, data.temperatureDeciC);
++        assertEquals(R.string.tb132fu_charging_active, data.status);
++    }
++
++    @Test
++    public void enabledLimit_isNotProofOfHoldReason() {
++        ChargingSnapshot data = plugged(BATTERY_STATUS_NOT_CHARGING, BATTERY_HEALTH_GOOD);
++        assertEquals(80, data.level);
++        assertEquals(R.string.tb132fu_charging_enabled, data.chargeLimit);
++        assertEquals(R.string.tb132fu_charging_inactive, data.status);
++        assertEquals(R.string.tb132fu_charging_hot,
++                plugged(BATTERY_STATUS_NOT_CHARGING, BATTERY_HEALTH_OVERHEAT).status);
++        assertEquals(R.string.tb132fu_charging_cold,
++                plugged(BATTERY_STATUS_NOT_CHARGING, BATTERY_HEALTH_COLD).status);
++    }
++
++    @Test
++    public void missingOrInvalidValues_preservesRealZeroCelsius() {
++        ChargingSnapshot data = new ChargingSnapshot(BATTERY_PLUGGED_USB,
++                BATTERY_STATUS_CHARGING, BATTERY_HEALTH_GOOD, 0, -1, 0,
++                0, 0, Integer.MIN_VALUE, -1, -1);
++        assertTrue(ChargingSnapshot.available(data.temperatureDeciC));
++        assertEquals(0, data.temperatureDeciC);
++        assertEquals(-1, data.level);
++        assertFalse(ChargingSnapshot.available(data.cellMv));
++        assertFalse(ChargingSnapshot.available(data.maximumUa));
++        assertFalse(ChargingSnapshot.available(data.maximumUv));
++        assertEquals(R.string.battery_cycle_count_not_available, data.chargeLimit);
 +    }
 +}
 diff --git a/tests/robotests/src/com/android/settings/fuelgauge/GoogleBatteryHealthPreferenceControllerTest.java b/tests/robotests/src/com/android/settings/fuelgauge/GoogleBatteryHealthPreferenceControllerTest.java
