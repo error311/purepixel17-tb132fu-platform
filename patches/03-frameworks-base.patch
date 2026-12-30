@@ -1930,6 +1930,142 @@ index f7fb71ed748a7b299f51c5adaece18a42fc63996..2def85039a2796a34366058ddfecb85e
      @Test
      public void transitionSetsAnimateWakeup_noAlwaysOn() {
          mDozeUi.transitionTo(UNINITIALIZED, DOZE);
+diff --git a/packages/SystemUI/multivalentTests/src/com/android/systemui/flashlight/data/repository/Tb132fuTorchPowerTest.kt b/packages/SystemUI/multivalentTests/src/com/android/systemui/flashlight/data/repository/Tb132fuTorchPowerTest.kt
+new file mode 100644
+index 0000000000000000000000000000000000000000..415266bfe5d5be8aed6dad204d85738d8dfd0ef1
+--- /dev/null
++++ b/packages/SystemUI/multivalentTests/src/com/android/systemui/flashlight/data/repository/Tb132fuTorchPowerTest.kt
+@@ -0,0 +1,130 @@
++/*
++ * SPDX-License-Identifier: Apache-2.0
++ */
++package com.android.systemui.flashlight.data.repository
++
++import kotlinx.coroutines.CoroutineScope
++import kotlinx.coroutines.runBlocking
++import kotlinx.coroutines.yield
++import org.junit.Assert.assertEquals
++import org.junit.Test
++
++class Tb132fuTorchPowerTest {
++    private val calls = mutableListOf<String>()
++    private val failures = mutableListOf<Exception>()
++    private var failOn: Boolean? = null
++
++    private fun control(scope: CoroutineScope) =
++        Tb132fuTorchPower(
++            scope,
++            { id, enabled ->
++                calls.add("$id/$enabled")
++                if (failOn == enabled) throw SecurityException()
++            },
++            { failures.add(it) },
++        )
++
++    @Test
++    fun confirmedRequestClosesOnceAcrossCableBounce() = runBlocking {
++        val power = control(this)
++        power.powerChanged(false)
++        power.setEnabled("0", true)
++        power.cameraChanged("0", true)
++        power.powerChanged(false)
++        yield()
++        assertEquals(listOf("0/true"), calls)
++        power.powerChanged(true)
++        power.powerChanged(false)
++        power.cameraChanged("0", true)
++        yield()
++        assertEquals(listOf("0/true", "0/false"), calls)
++    }
++
++    @Test
++    fun delayedCallbackCompletesInterruptedRequest() = runBlocking {
++        val power = control(this)
++        power.powerChanged(true)
++        power.setEnabled("0", true)
++        power.powerChanged(false)
++        power.cameraChanged("1", true)
++        yield()
++        assertEquals(1, calls.size)
++        power.cameraChanged("0", true)
++        yield()
++        assertEquals(listOf("0/true", "0/false"), calls)
++    }
++
++    @Test
++    fun externalAndInitialCallbacksCannotTurnOffTheLight() = runBlocking {
++        val power = control(this)
++        power.cameraChanged("0", true)
++        power.powerChanged(false)
++        power.powerChanged(true)
++        yield()
++        assertEquals(0, calls.size)
++        val fresh = control(this)
++        fresh.setEnabled("0", true)
++        fresh.cameraChanged("0", true)
++        fresh.powerChanged(true)
++        yield()
++        assertEquals(1, calls.size)
++    }
++
++    @Test
++    fun manualOffOrNewRequestInvalidatesOldWork() = runBlocking {
++        val power = control(this)
++        power.powerChanged(false)
++        power.setEnabled("0", true)
++        power.cameraChanged("0", true)
++        power.powerChanged(true)
++        power.setEnabled("0", false)
++        power.cameraChanged("0", false)
++        power.setEnabled("0", true)
++        power.cameraChanged("0", true)
++        yield()
++        assertEquals(listOf("0/true", "0/false", "0/true"), calls)
++    }
++
++    @Test
++    fun unavailableOrCameraOffCancelsQueuedClose() = runBlocking {
++        val power = control(this)
++        power.powerChanged(false)
++        power.setEnabled("0", true)
++        power.cameraChanged("0", true)
++        power.powerChanged(true)
++        power.cameraChanged("0", false)
++        power.cameraChanged("0", true)
++        yield()
++        assertEquals(listOf("0/true"), calls)
++    }
++
++    @Test
++    fun failureDoesNotQueueRepeatedCloses() = runBlocking {
++        val power = control(this)
++        power.powerChanged(false)
++        power.setEnabled("0", true)
++        power.cameraChanged("0", true)
++        failOn = false
++        power.powerChanged(true)
++        yield()
++        power.powerChanged(false)
++        yield()
++        assertEquals(1, failures.size)
++        assertEquals(listOf("0/true", "0/false"), calls)
++    }
++
++    @Test
++    fun failedEnableCannotAdoptAnExternalRequest() = runBlocking {
++        val power = control(this)
++        power.powerChanged(false)
++        failOn = true
++        try {
++            power.setEnabled("0", true)
++            throw AssertionError("expected failure")
++        } catch (_: SecurityException) {}
++        power.cameraChanged("0", true)
++        power.powerChanged(true)
++        yield()
++        assertEquals(listOf("0/true"), calls)
++    }
++}
 diff --git a/packages/SystemUI/multivalentTests/src/com/android/systemui/qs/tiles/impl/flashlight/domain/interactor/FlashlightTileUserActionInteractorTest.kt b/packages/SystemUI/multivalentTests/src/com/android/systemui/qs/tiles/impl/flashlight/domain/interactor/FlashlightTileUserActionInteractorTest.kt
 index 275cbe980d3cf8ba5cc06a53b2cf6f927de03fec..c011c268afdbea3a62e60b8447dd7ddb91f58c98 100644
 --- a/packages/SystemUI/multivalentTests/src/com/android/systemui/qs/tiles/impl/flashlight/domain/interactor/FlashlightTileUserActionInteractorTest.kt
@@ -3011,6 +3147,201 @@ index c3533f42b64749e4b682049f8b7a06da93982854..e87fd6cee89b4381e0c3f927879755c3
  
          mTimeTickScheduled = false;
          scheduleTimeTick();
+diff --git a/packages/SystemUI/src/com/android/systemui/flashlight/data/repository/FlashlightRepository.kt b/packages/SystemUI/src/com/android/systemui/flashlight/data/repository/FlashlightRepository.kt
+index 191d3ebf68a86548a43e98dd4c1bafdce3d6662e..43fa02ed52b486b208c9ee6ed217493a37eb1bd1 100644
+--- a/packages/SystemUI/src/com/android/systemui/flashlight/data/repository/FlashlightRepository.kt
++++ b/packages/SystemUI/src/com/android/systemui/flashlight/data/repository/FlashlightRepository.kt
+@@ -21,6 +21,7 @@ import android.hardware.camera2.CameraAccessException
+ import android.hardware.camera2.CameraCharacteristics
+ import android.hardware.camera2.CameraManager
+ import android.hardware.camera2.CameraManager.TorchCallback
++import android.os.Build
+ import android.provider.Settings
+ import com.android.systemui.CoreStartable
+ import com.android.systemui.dagger.SysUISingleton
+@@ -33,6 +34,7 @@ import com.android.systemui.flashlight.flags.FlashlightStrength
+ import com.android.systemui.flashlight.shared.logger.FlashlightLogger
+ import com.android.systemui.flashlight.shared.model.FlashlightModel
+ import com.android.systemui.shared.settings.data.repository.SecureSettingsRepository
++import com.android.systemui.statusbar.policy.BatteryController
+ import com.android.systemui.user.data.repository.UserRepository
+ import com.android.systemui.utils.coroutines.flow.conflatedCallbackFlow
+ import java.io.PrintWriter
+@@ -91,6 +93,7 @@ constructor(
+     private val packageManager: PackageManager,
+     private val logger: FlashlightLogger,
+     private val userRepo: UserRepository,
++    private val batteryController: BatteryController,
+ ) : FlashlightRepository, CoreStartable {
+ 
+     private sealed interface FlashlightInfo {
+@@ -114,6 +117,15 @@ constructor(
+ 
+     private val flashlightInfo = MutableStateFlow<FlashlightInfo>(FlashlightInfo.NotSupported)
+ 
++    // The TB132FU shuts down its LED on a supply handoff. Its camera HAL can
++    // keep reporting ON until the original System UI request is released.
++    private val torchPower =
++        if ("TB132FU".equals(Build.DEVICE, ignoreCase = true)) {
++            Tb132fuTorchPower(bgScope, cameraManager::setTorchMode) { error ->
++                logger.w("Could not close interrupted flashlight request: ${error.message}")
++            }
++        } else null
++
+     private var canAttemptReconnect = AtomicBoolean(true)
+ 
+     private var _deviceSupportsFlashlight = false
+@@ -125,6 +137,20 @@ constructor(
+             return
+         }
+         dumpManager.registerNormalDumpable(javaClass.simpleName, this)
++        torchPower?.let { power ->
++            // Both the repository and BatteryController are System UI singletons.
++            batteryController.addCallback(
++                object : BatteryController.BatteryStateChangeCallback {
++                    override fun onBatteryLevelChanged(
++                        level: Int,
++                        pluggedIn: Boolean,
++                        charging: Boolean,
++                    ) {
++                        power.powerChanged(pluggedIn)
++                    }
++                }
++            )
++        }
+         bgScope.launch {
+             _deviceSupportsFlashlight =
+                 packageManager.hasSystemFeature(PackageManager.FEATURE_CAMERA_FLASH)
+@@ -231,6 +257,7 @@ constructor(
+                         currentFlashlightInfo is FlashlightInfo.Supported.LoadedSuccessfully &&
+                             camId == currentFlashlightInfo.cameraId
+                     ) {
++                        torchPower?.cameraChanged(camId, false)
+                         trySend(FlashlightModel.Unavailable.Temporarily.CameraInUse)
+                     }
+                 }
+@@ -239,6 +266,7 @@ constructor(
+                     val currentFlashlightInfo = flashlightInfo.value
+                     if (currentFlashlightInfo is FlashlightInfo.Supported.LoadedSuccessfully)
+                         if (camId == currentFlashlightInfo.cameraId) {
++                            torchPower?.cameraChanged(camId, enabled)
+                             if (currentFlashlightInfo.hasAdjustableLevels) {
+                                 trySend(
+                                     FlashlightModel.Available.Level(
+@@ -343,7 +371,9 @@ constructor(
+             }
+             .stateIn(
+                 bgScope,
+-                SharingStarted.WhileSubscribed(),
++                // Keep the callback after the shade closes so an OFF or camera
++                // takeover invalidates a pending handoff. No polling or wake lock.
++                if (torchPower != null) SharingStarted.Lazily else SharingStarted.WhileSubscribed(),
+                 FlashlightModel.Unavailable.Temporarily.Loading,
+             )
+ 
+@@ -385,7 +415,11 @@ constructor(
+                             },
+                         )
+                     } else {
+-                        cameraManager.setTorchMode(currentFlashlightInfo.cameraId, enabled)
++                        if (torchPower != null && !currentFlashlightInfo.hasAdjustableLevels) {
++                            torchPower.setEnabled(currentFlashlightInfo.cameraId, enabled)
++                        } else {
++                            cameraManager.setTorchMode(currentFlashlightInfo.cameraId, enabled)
++                        }
+                     }
+                 }
+             } catch (e: CameraAccessException) {
+diff --git a/packages/SystemUI/src/com/android/systemui/flashlight/data/repository/Tb132fuTorchPower.kt b/packages/SystemUI/src/com/android/systemui/flashlight/data/repository/Tb132fuTorchPower.kt
+new file mode 100644
+index 0000000000000000000000000000000000000000..7646811ac98dd96ad69b5e99a4ff75efaa78152e
+--- /dev/null
++++ b/packages/SystemUI/src/com/android/systemui/flashlight/data/repository/Tb132fuTorchPower.kt
+@@ -0,0 +1,84 @@
++/*
++ * SPDX-License-Identifier: Apache-2.0
++ */
++package com.android.systemui.flashlight.data.repository
++
++import android.hardware.camera2.CameraAccessException
++import kotlinx.coroutines.CoroutineScope
++import kotlinx.coroutines.launch
++import kotlinx.coroutines.sync.Mutex
++import kotlinx.coroutines.sync.withLock
++
++/** Serializes the binary flashlight's own camera calls. Callbacks never wait for camera IPC. */
++internal class Tb132fuTorchPower(
++    private val scope: CoroutineScope,
++    private val switch: (String, Boolean) -> Unit,
++    private val reportFailure: (Exception) -> Unit,
++) {
++    private class Request(val id: String) {
++        var confirmed = false
++        var interrupted = false
++        var scheduled = false
++    }
++
++    private val commands = Mutex()
++    private var plugged: Boolean? = null
++    private var current: Request? = null
++
++    suspend fun setEnabled(id: String, enabled: Boolean) {
++        commands.withLock {
++            val request = if (enabled) Request(id) else null
++            synchronized(this) { current = request }
++            var accepted = false
++            try {
++                switch(id, enabled)
++                accepted = true
++            } finally {
++                if (!accepted) synchronized(this) { current = null }
++            }
++        }
++    }
++
++    @Synchronized
++    fun powerChanged(now: Boolean) {
++        val previous = plugged
++        plugged = now
++        if (previous == null || previous == now) return
++        val request = current ?: return
++        request.interrupted = true
++        closeIfReady(request)
++    }
++
++    @Synchronized
++    fun cameraChanged(id: String, enabled: Boolean) {
++        val request = current ?: return
++        if (id != request.id) return
++        if (!enabled) {
++            current = null
++            return
++        }
++        request.confirmed = true
++        closeIfReady(request)
++    }
++
++    private fun closeIfReady(request: Request) {
++        if (!request.interrupted || !request.confirmed || request.scheduled) return
++        request.scheduled = true
++        scope.launch {
++            commands.withLock {
++                synchronized(this@Tb132fuTorchPower) {
++                    if (current !== request) return@withLock
++                    current = null
++                }
++                try {
++                    switch(request.id, false)
++                } catch (error: Exception) {
++                    if (error !is CameraAccessException && error !is IllegalArgumentException &&
++                        error !is SecurityException) throw error
++                    reportFailure(error)
++                }
++                // The camera callback owns the tile. Never fake OFF or relight on failure.
++            }
++        }
++    }
++}
 diff --git a/packages/SystemUI/src/com/android/systemui/keyguard/KeyguardViewMediator.java b/packages/SystemUI/src/com/android/systemui/keyguard/KeyguardViewMediator.java
 index b35d51454343b330c19f23802951dc362f02ccce..4627cea741aea37271c2212059fd5fd36b6e73f0 100644
 --- a/packages/SystemUI/src/com/android/systemui/keyguard/KeyguardViewMediator.java
@@ -5653,6 +5984,26 @@ index e272046f711f0beb89dc143ce915ebe555aca332..51c2ff48e356044167cd33a60d3fdd95
      @Test
      fun displayView_endItemNull_correctlyRendered() {
          underTest.displayView(
+diff --git a/packages/SystemUI/tests/utils/src/com/android/systemui/flashlight/data/repository/FlashlightRepositoryKosmos.kt b/packages/SystemUI/tests/utils/src/com/android/systemui/flashlight/data/repository/FlashlightRepositoryKosmos.kt
+index 16db0248b8b2df233d7d2e71558b51c8735d0fde..a2ed2e0e6109f2632f3e6788b81126d3778190c1 100644
+--- a/packages/SystemUI/tests/utils/src/com/android/systemui/flashlight/data/repository/FlashlightRepositoryKosmos.kt
++++ b/packages/SystemUI/tests/utils/src/com/android/systemui/flashlight/data/repository/FlashlightRepositoryKosmos.kt
+@@ -25,6 +25,7 @@ import com.android.systemui.kosmos.Kosmos
+ import com.android.systemui.kosmos.backgroundScope
+ import com.android.systemui.kosmos.testDispatcher
+ import com.android.systemui.shared.settings.data.repository.secureSettingsRepository
++import com.android.systemui.statusbar.policy.batteryController
+ import com.android.systemui.user.data.repository.userRepository
+ import org.mockito.kotlin.eq
+ import org.mockito.kotlin.whenever
+@@ -40,6 +41,7 @@ val Kosmos.flashlightRepository: FlashlightRepositoryImpl by
+             packageManager,
+             flashlightLogger,
+             userRepository,
++            batteryController,
+         )
+     }
+ 
 diff --git a/packages/SystemUI/tests/utils/src/com/android/systemui/scene/SceneKosmos.kt b/packages/SystemUI/tests/utils/src/com/android/systemui/scene/SceneKosmos.kt
 index 07b44724f13a2ddb139a6f0a73d7fd5eab1279c4..736676bd186661b981e2ba63edae13f7b7999dd9 100644
 --- a/packages/SystemUI/tests/utils/src/com/android/systemui/scene/SceneKosmos.kt
