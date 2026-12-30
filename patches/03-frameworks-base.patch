@@ -3148,7 +3148,7 @@ index c3533f42b64749e4b682049f8b7a06da93982854..e87fd6cee89b4381e0c3f927879755c3
          mTimeTickScheduled = false;
          scheduleTimeTick();
 diff --git a/packages/SystemUI/src/com/android/systemui/flashlight/data/repository/FlashlightRepository.kt b/packages/SystemUI/src/com/android/systemui/flashlight/data/repository/FlashlightRepository.kt
-index 191d3ebf68a86548a43e98dd4c1bafdce3d6662e..43fa02ed52b486b208c9ee6ed217493a37eb1bd1 100644
+index 191d3ebf68a86548a43e98dd4c1bafdce3d6662e..e4965b011d8881be032e67a4abfc0e2751612890 100644
 --- a/packages/SystemUI/src/com/android/systemui/flashlight/data/repository/FlashlightRepository.kt
 +++ b/packages/SystemUI/src/com/android/systemui/flashlight/data/repository/FlashlightRepository.kt
 @@ -21,6 +21,7 @@ import android.hardware.camera2.CameraAccessException
@@ -3167,7 +3167,16 @@ index 191d3ebf68a86548a43e98dd4c1bafdce3d6662e..43fa02ed52b486b208c9ee6ed217493a
  import com.android.systemui.user.data.repository.UserRepository
  import com.android.systemui.utils.coroutines.flow.conflatedCallbackFlow
  import java.io.PrintWriter
-@@ -91,6 +93,7 @@ constructor(
+@@ -56,6 +58,8 @@ import kotlinx.coroutines.flow.flowOf
+ import kotlinx.coroutines.flow.onEach
+ import kotlinx.coroutines.flow.stateIn
+ import kotlinx.coroutines.launch
++import kotlinx.coroutines.sync.Mutex
++import kotlinx.coroutines.sync.withLock
+ import kotlinx.coroutines.withTimeoutOrNull
+ 
+ /**
+@@ -91,6 +95,7 @@ constructor(
      private val packageManager: PackageManager,
      private val logger: FlashlightLogger,
      private val userRepo: UserRepository,
@@ -3175,7 +3184,7 @@ index 191d3ebf68a86548a43e98dd4c1bafdce3d6662e..43fa02ed52b486b208c9ee6ed217493a
  ) : FlashlightRepository, CoreStartable {
  
      private sealed interface FlashlightInfo {
-@@ -114,6 +117,15 @@ constructor(
+@@ -114,8 +119,21 @@ constructor(
  
      private val flashlightInfo = MutableStateFlow<FlashlightInfo>(FlashlightInfo.NotSupported)
  
@@ -3190,8 +3199,14 @@ index 191d3ebf68a86548a43e98dd4c1bafdce3d6662e..43fa02ed52b486b208c9ee6ed217493a
 +
      private var canAttemptReconnect = AtomicBoolean(true)
  
++    // A TB132FU camera may first appear after System UI has queried an empty
++    // list. Serialize that first lookup with the provider's availability event.
++    private val discoveryLock = Mutex()
++
      private var _deviceSupportsFlashlight = false
-@@ -125,6 +137,20 @@ constructor(
+ 
+     private val defaultEnabledLevelForUser = ConcurrentHashMap<Int, Int>()
+@@ -125,6 +143,20 @@ constructor(
              return
          }
          dumpManager.registerNormalDumpable(javaClass.simpleName, this)
@@ -3212,7 +3227,38 @@ index 191d3ebf68a86548a43e98dd4c1bafdce3d6662e..43fa02ed52b486b208c9ee6ed217493a
          bgScope.launch {
              _deviceSupportsFlashlight =
                  packageManager.hasSystemFeature(PackageManager.FEATURE_CAMERA_FLASH)
-@@ -231,6 +257,7 @@ constructor(
+@@ -149,14 +181,27 @@ constructor(
+      *
+      * @return flashlight info loaded
+      */
+-    private suspend fun connectToCameraLoadFlashlightInfo(): Boolean =
++    private suspend fun connectToCameraLoadFlashlightInfo(cameraReady: Boolean = false): Boolean =
++        if (torchPower == null) {
++            tryLoadFlashlightInfo(false)
++        } else {
++            discoveryLock.withLock { tryLoadFlashlightInfo(cameraReady) }
++        }
++
++    private suspend fun tryLoadFlashlightInfo(cameraReady: Boolean): Boolean =
+         when (flashlightInfo.value) {
+             is FlashlightInfo.NotSupported -> false
+             is FlashlightInfo.Supported.LoadedSuccessfully -> true
+             is FlashlightInfo.Supported.Initial,
+             FlashlightInfo.Supported.ErrorLoading -> {
+-                if (canAttemptReconnect.getAndSet(false)) {
+-                    updateReconnect()
++                // On this board the single readiness event often arrives inside
++                // the cooldown. Re-read the real rear camera characteristics.
++                // Button presses still respect the cooldown. No torch command
++                // is replayed and no timer is armed by this callback.
++                val rediscover =
++                    cameraReady && flashlightInfo.value == FlashlightInfo.Supported.ErrorLoading
++                if (rediscover || canAttemptReconnect.getAndSet(false)) {
++                    if (!rediscover) updateReconnect()
+                     var foundCamera: Boolean
+                     try {
+                         foundCamera = loadFlashlightInfo() != null
+@@ -231,6 +276,7 @@ constructor(
                          currentFlashlightInfo is FlashlightInfo.Supported.LoadedSuccessfully &&
                              camId == currentFlashlightInfo.cameraId
                      ) {
@@ -3220,7 +3266,7 @@ index 191d3ebf68a86548a43e98dd4c1bafdce3d6662e..43fa02ed52b486b208c9ee6ed217493a
                          trySend(FlashlightModel.Unavailable.Temporarily.CameraInUse)
                      }
                  }
-@@ -239,6 +266,7 @@ constructor(
+@@ -239,6 +285,7 @@ constructor(
                      val currentFlashlightInfo = flashlightInfo.value
                      if (currentFlashlightInfo is FlashlightInfo.Supported.LoadedSuccessfully)
                          if (camId == currentFlashlightInfo.cameraId) {
@@ -3228,7 +3274,16 @@ index 191d3ebf68a86548a43e98dd4c1bafdce3d6662e..43fa02ed52b486b208c9ee6ed217493a
                              if (currentFlashlightInfo.hasAdjustableLevels) {
                                  trySend(
                                      FlashlightModel.Available.Level(
-@@ -343,7 +371,9 @@ constructor(
+@@ -308,7 +355,7 @@ constructor(
+         val callbackFromSystem =
+             object : TorchCallback() {
+                 override fun onTorchModeChanged(camId: String, enabled: Boolean) {
+-                    bgScope.launch { connectToCameraLoadFlashlightInfo() }
++                    bgScope.launch { connectToCameraLoadFlashlightInfo(cameraReady = true) }
+                 }
+             }
+         trySend(FlashlightModel.Unavailable.Temporarily.NotFound)
+@@ -343,7 +390,9 @@ constructor(
              }
              .stateIn(
                  bgScope,
@@ -3239,7 +3294,7 @@ index 191d3ebf68a86548a43e98dd4c1bafdce3d6662e..43fa02ed52b486b208c9ee6ed217493a
                  FlashlightModel.Unavailable.Temporarily.Loading,
              )
  
-@@ -385,7 +415,11 @@ constructor(
+@@ -385,7 +434,11 @@ constructor(
                              },
                          )
                      } else {
