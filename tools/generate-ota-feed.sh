@@ -83,7 +83,7 @@ spl_pattern='^2026-08-[0-9][0-9]$'
 version=17
 qpr2=false
 case "$build" in
-    PurePixel17.2.TB132FU.R8|PurePixel17.2.TB132FU.R9|PurePixel17.2.TB132FU.R1[0-3]|PurePixel17.2.TB132FU.R14.rev6)
+    PurePixel17.2.TB132FU.R8|PurePixel17.2.TB132FU.R9|PurePixel17.2.TB132FU.R1[0-3]|PurePixel17.2.TB132FU.R14.rev6|PurePixel17.2.TB132FU.R15)
         qpr2=true
         ;;
     PurePixel17.2.TB132FU.*)
@@ -93,7 +93,7 @@ case "$build" in
 esac
 if [[ "$build" == PurePixel17.TB132FU.R7 || "$qpr2" == true ]]; then
     [[ "$ota_type" == BLOCK ]] || {
-        printf 'Pure Pixel R7 through R14 require a classic BLOCK OTA.\n' >&2
+        printf 'Pure Pixel R7 through R15 require a classic BLOCK OTA.\n' >&2
         exit 1
     }
     spl_pattern='^2026-11-01$'
@@ -164,8 +164,26 @@ if [[ "$build" == PurePixel17.2.TB132FU.R14.rev6 || "$filename" == PurePixel17.2
     }
 fi
 
+# Match the R15 public route to its exact signed full package.
+if [[ "$build" == PurePixel17.2.TB132FU.R15 || "$filename" == PurePixel17.2-TB132FU-R15-* ]]; then
+    [[ "$build" == PurePixel17.2.TB132FU.R15 && "$timestamp" == 1798624353 &&
+       "$filename" == PurePixel17.2-TB132FU-R15-K9-full-ota.zip &&
+       "$device" == TB132FU && "$(property ota-required-cache)" == 0 &&
+       "$ota_type" == BLOCK && "$sdk" == 37 && "$spl" == 2026-12-01 &&
+       "$(property post-build)" == "Lenovo/aosp_tb132fu/TB132FU:17/CP4A.261205.010/$build:user/release-keys" ]] || {
+        printf 'R15 requires its qualified full package and build identity.\n' >&2
+        exit 1
+    }
+fi
+
 sha256=$(sha256sum "$ota" | awk '{print $1}')
 size=$(stat -c '%s' "$ota")
+if [[ "$build" == PurePixel17.2.TB132FU.R15 ]]; then
+    [[ "$sha256" == 0790b3cdb43844754b046e46118f217734501610c1fe9ec3b14d6f2ed39c4fdd && "$size" == 2464646756 ]] || {
+        printf 'The R15 file differs from the selected signed OTA.\n' >&2
+        exit 1
+    }
+fi
 if [[ "$build" == PurePixel17.2.TB132FU.R14.rev6 ]]; then
     [[ "$sha256" == f80751628478e3ba0e0aef6bf205de196f6ea9cfa4b135f9c5f7f284fad827e1 && "$size" == 2464719016 ]] || {
         printf 'The R14 file differs from the selected signed OTA.\n' >&2
